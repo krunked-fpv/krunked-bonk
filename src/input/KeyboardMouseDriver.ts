@@ -183,8 +183,22 @@ export class KeyboardMouseDriver {
     this.target = null;
   }
 
-  public poll(_dtSec: number, phase: GamePhase): KeyboardMousePollResult {
+  public poll(_dtSec: number, phase: GamePhase, clearSimEdges = true): KeyboardMousePollResult {
     this.currentPhase = phase;
+
+    if (phase !== 'playing') {
+      this.jumpPressed = false;
+      this.interactPressed = false;
+      this.activeSkillPressed = false;
+    }
+    if (!DRAFT_PHASES.has(phase)) {
+      this.rerollPressed = false;
+      this.banishPressed = false;
+      this.skipPressed = false;
+      if (phase !== 'playing') {
+        this.draftChoiceIndex = null;
+      }
+    }
 
     let moveX = 0;
     let moveZ = 0;
@@ -240,21 +254,29 @@ export class KeyboardMouseDriver {
       hasActivity: this.activitySincePoll,
     };
 
-    // Reset edge-triggered buffers
+    // Always clear immediate rAF-consumed toggles & UI navigation actions
+    this.cameraTogglePressed = false;
+    this.mapTogglePressed = false;
+    this.uiActions = [];
+    this.activitySincePoll = false;
+
+    // Clear sim-consumed edge triggers ONLY when requested (or via consumeSimEdges() after sim.step)
+    if (clearSimEdges) {
+      this.consumeSimEdges();
+    }
+
+    return result;
+  }
+
+  public consumeSimEdges(): void {
     this.jumpPressed = false;
     this.interactPressed = false;
-    this.cameraTogglePressed = false;
     this.pausePressed = false;
-    this.mapTogglePressed = false;
     this.draftChoiceIndex = null;
     this.rerollPressed = false;
     this.banishPressed = false;
     this.skipPressed = false;
     this.activeSkillPressed = false;
-    this.uiActions = [];
-    this.activitySincePoll = false;
-
-    return result;
   }
 
   private clearHeldState(): void {
@@ -263,6 +285,9 @@ export class KeyboardMouseDriver {
     this.rmbHeld = false;
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
+    this.cameraTogglePressed = false;
+    this.mapTogglePressed = false;
+    this.consumeSimEdges();
   }
 
   private markActivity(): void {

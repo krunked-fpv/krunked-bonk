@@ -19,7 +19,7 @@ import { GAME_CATALOG, getInteractableByKind, getWeaponById } from '../src/data/
 import { stepBigBobEncounter, stepFinalBossEncounter } from '../src/sim/bosses';
 import { applyDamageToEnemy, applyDebuffToEnemy, resolveDamage } from '../src/sim/damage';
 import { createSimEngine } from '../src/sim/engine';
-import { applyPlayerDamage, stepEnemies } from '../src/sim/enemies';
+import { applyPlayerDamage, computeHealthRegenPerSec, stepEnemies } from '../src/sim/enemies';
 import {
   dispatchItemTrigger,
   getPlayerItemStacks,
@@ -879,7 +879,7 @@ describe('All 12 interactables, Boss cycles & Challenges', () => {
   it('enforces Challenges: TheFloorIsLava, WeirdControls, and Fragile', () => {
     const engine = createSimEngine();
 
-    // 1. TheFloorIsLava: grounded standing scorches; jumping/airborne stays safe
+    // 1. TheFloorIsLava: grounded standing scorches at single authoritative rate (no 2x double-scorch); airborne stays safe
     const lava = engine.initRun({
       seed: 730,
       characterId: 'Fox',
@@ -887,11 +887,20 @@ describe('All 12 interactables, Boss cycles & Challenges', () => {
       mapTier: 1,
       challengeId: 'TheFloorIsLava',
     });
+    lava.player.stats.Evasion = 0;
+    lava.player.stats.Armor = 0;
+    lava.player.stats.DamageReduction = 0;
     const hpStart = lava.player.hp;
-    for (let t = 0; t < 60; t++) {
-      engine.step(createEmptyInputFrame());
+    const lavaHurtTicks: number[] = [];
+    for (let t = 0; t < 100; t++) {
+      const evs = engine.step(createEmptyInputFrame());
+      for (const ev of evs) {
+        if (ev.type === 'player_hurt') lavaHurtTicks.push(ev.tick);
+      }
     }
     expect(engine.getState().player.hp).toBeLessThan(hpStart);
+    // Authoritative engine.ts cadence: grace 22 ticks then every 25 ticks -> [22, 47, 72, 97] (NO tick 45 / 90 duplicate!)
+    expect(lavaHurtTicks).toEqual([22, 47, 72, 97]);
 
     // 2. WeirdControls: pressing moveZ=+1 moves backward (+Z instead of -Z)
     const weird = engine.initRun({
@@ -921,5 +930,36 @@ describe('All 12 interactables, Boss cycles & Challenges', () => {
     applyPlayerDamage(fragile, GAME_CATALOG, 10, null, createRngCallback(fragile), []);
     expect(fragile.player.dead).toBe(true);
     expect(fragile.phase).toBe('game_over');
+  });
+
+  it('scales HealthRegen monotonically across 0, 5, 9, 10, 40, 80 HP/min with zero cliff at 10', () => {
+    const sampleRegenValues = [0, 5, 9, 10, 40, 80];
+    const rates = sampleRegenValues.map((v) => computeHealthRegenPerSec(v));
+    expect(rates[0]).toBe(0);
+    for (let i = 1; i < rates.length; i++) {
+      expect(rates[i]).toBeGreaterThan(rates[i - 1]!);
+      expect(rates[i]).toBeCloseTo(sampleRegenValues[i]! / 60, 6);
+    }
+
+    // End-to-end verification via stepEnemies over 1.0s (50 ticks)
+    const engine = createSimEngine();
+    const healedAmounts: number[] = [];
+    for (const regenVal of sampleRegenValues) {
+      const state = engine.initRun({ seed: 740, characterId: 'SirOofie', mapId: 'Forest', mapTier: 1 });
+      state.player.hp = 50;
+      state.player.maxHp = 200;
+      state.player.stats.HealthRegen = regenVal;
+      const events: SimEvent[] = [];
+      for (let t = 0; t < 50; t++) {
+        stepEnemies(state, GAME_CATALOG, engine.getTerrainSampler(), FIXED_DT, () => 0.5, events);
+      }
+      healedAmounts.push(state.player.hp - 50);
+    }
+
+    expect(healedAmounts[0]).toBeCloseTo(0, 6);
+    for (let i = 1; i < healedAmounts.length; i++) {
+      expect(healedAmounts[i]).toBeGreaterThan(healedAmounts[i - 1]!);
+      expect(healedAmounts[i]).toBeCloseTo(sampleRegenValues[i]! / 60, 4);
+    }
   });
 });

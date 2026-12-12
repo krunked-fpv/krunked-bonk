@@ -17,7 +17,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     accentColorHex: '#fff0d6',
     unlockedByDefault: true,
     baseStats: {
-      JumpHeight: 1,
+      JumpHeight: 0.08,
       Evasion: 0.05,
       Luck: 0.15,
       PickupRange: 4,
@@ -46,7 +46,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockedByDefault: true,
     baseStats: {
       MoveSpeed: 0.15,
-      JumpHeight: 1.5,
+      JumpHeight: 0.12,
       PickupRange: 3,
     },
     passive: {
@@ -97,7 +97,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     baseStats: {
       MoveSpeed: 0.07,
       Shield: 50,
-      JumpHeight: 2,
+      JumpHeight: 0.16,
       FallDamageReduction: 0.5,
       PickupRange: 3,
       MaxHealth: -60,
@@ -125,7 +125,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockedByDefault: true,
     baseStats: {
       MoveSpeed: -0.05,
-      JumpHeight: 1,
+      JumpHeight: 0.08,
       MaxHealth: 20,
     },
     passive: {
@@ -153,7 +153,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
       MaxHealth: 40,
       Luck: -0.01,
       Armor: 0.05,
-      JumpHeight: 0.35,
+      JumpHeight: 0.03,
     },
     passive: {
       id: 'Warrior',
@@ -179,7 +179,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockQuestId: 'quest_unlock_robinette',
     baseStats: {
       MoveSpeed: 0.075,
-      JumpHeight: 3,
+      JumpHeight: 0.24,
       FallDamageReduction: 0.25,
       PickupRange: 3,
       GoldMultiplier: 0.05,
@@ -234,7 +234,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockedByDefault: false,
     unlockQuestId: 'quest_unlock_birdo',
     baseStats: {
-      JumpHeight: 2,
+      JumpHeight: 0.16,
       PickupRange: 5,
       ExtraJumps: 1,
       MoveSpeed: 0.05,
@@ -285,7 +285,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockedByDefault: false,
     unlockQuestId: 'quest_unlock_bandit',
     baseStats: {
-      JumpHeight: 1,
+      JumpHeight: 0.08,
       Evasion: 0.1,
       PickupRange: 4,
       MoveSpeed: 0.05,
@@ -314,7 +314,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockQuestId: 'quest_unlock_monke',
     baseStats: {
       MaxHealth: 35,
-      JumpHeight: 2,
+      JumpHeight: 0.16,
       FallDamageReduction: 0.25,
       DamageMultiplier: 0.15,
     },
@@ -341,7 +341,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockedByDefault: false,
     unlockQuestId: 'quest_unlock_noelle',
     baseStats: {
-      JumpHeight: 3,
+      JumpHeight: 0.24,
       MoveSpeed: 0.075,
       Evasion: 0.05,
       PickupRange: 5,
@@ -372,7 +372,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
       MaxHealth: -30,
       Shield: 10,
       MoveSpeed: 0.3,
-      JumpHeight: 3,
+      JumpHeight: 0.24,
       FallDamageReduction: 1,
       PickupRange: 3,
     },
@@ -456,7 +456,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockQuestId: 'quest_unlock_ninja',
     baseStats: {
       MoveSpeed: 0.15,
-      JumpHeight: 2,
+      JumpHeight: 0.16,
       FallDamageReduction: 0.5,
       PickupRange: 3,
       Evasion: 0.05,
@@ -484,7 +484,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockedByDefault: false,
     unlockQuestId: 'quest_unlock_vlad',
     baseStats: {
-      JumpHeight: 2,
+      JumpHeight: 0.16,
       MoveSpeed: 0.04,
       Evasion: 0.05,
       PickupRange: 5,
@@ -567,7 +567,7 @@ export const CHARACTERS: readonly CharacterDef[] = Object.freeze([
     unlockedByDefault: false,
     unlockQuestId: 'quest_unlock_roberto',
     baseStats: {
-      JumpHeight: 2,
+      JumpHeight: 0.16,
       Evasion: 0.15,
       PickupRange: 4,
       MoveSpeed: 0.04,

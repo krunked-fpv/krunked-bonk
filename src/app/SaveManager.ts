@@ -80,7 +80,7 @@ export interface SaveManagerOptions {
 
 const VALID_CHARACTERS = new Set<string>(CHARACTER_IDS);
 const VALID_MAPS = new Set<string>(MAP_IDS);
-const VALID_FPS_CAPS = new Set<number>([30, 60, 120, 0]);
+const VALID_FPS_CAPS = new Set<number>([30, 60, 90, 120, 0]);
 const VALID_CAMERA_MODES = new Set<string>(['third', 'first']);
 const VALID_GRASS_QUALITY = new Set<string>(['low', 'med', 'high']);
 const VALID_GAMEPAD_PROFILES = new Set<string>([

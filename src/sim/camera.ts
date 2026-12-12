@@ -39,6 +39,12 @@ export interface CameraRigOptions {
   prevBossPullbackOffset?: number;
   /** Elapsed frame delta in seconds for smooth pull-back damping */
   dtSec?: number;
+  /** Optional live uninterpolated yaw override (radians) for zero-latency mouse/stick look */
+  liveYaw?: number;
+  /** Optional live uninterpolated pitch override (radians) for zero-latency mouse/stick look */
+  livePitch?: number;
+  /** Previous 3rd-person camera distance (meters) for smooth outward recovery after terrain pull-in */
+  prevActualDistance?: number;
 }
 
 export interface CameraRig {
@@ -77,9 +83,12 @@ const BOSS_PULLBACK_SMOOTH_RATE = 3.5;
 const BLIND_CHALLENGE_FOV_DELTA_DEG = -8.0;
 const BLIND_CHALLENGE_FOG_MULT = 4.2;
 const BLIND_CHALLENGE_VISIBILITY_RADIUS = 16.0;
+const DARKNESS_FOV_DELTA_DEG = -5.0;
 const DARKNESS_FOG_MULT = 2.8;
 const DARKNESS_VISIBILITY_RADIUS = 28.0;
 const RAYMARCH_STEPS = 12;
+const RAYMARCH_REFINE_STEPS = 4;
+const CAM_DIST_RECOVER_RATE = 7.5;
 const SPEED_FOV_START = 11.5;
 const SPEED_FOV_FULL = 28.0;
 const SPEED_FOV_MAX_KICK_DEG = 12.0;
@@ -95,17 +104,6 @@ function lerp(a: number, b: number, t: number): number {
 function smoothstep01(t: number): number {
   const c = clamp(t, 0, 1);
   return c * c * (3 - 2 * c);
-}
-
-/** Shortest-arc angular interpolation in radians. */
-function lerpAngle(a: number, b: number, t: number): number {
-  let diff = (b - a) % (Math.PI * 2);
-  if (diff > Math.PI) {
-    diff -= Math.PI * 2;
-  } else if (diff < -Math.PI) {
-    diff += Math.PI * 2;
-  }
-  return a + diff * t;
 }
 
 /**
@@ -177,12 +175,20 @@ export function computeCameraRig(
 ): CameraRig {
   const alpha = settings.classic50HzSnap ? 1.0 : clamp(Number.isFinite(interpAlpha) ? interpAlpha : 1.0, 0, 1);
 
-  // Interpolate player transform
+  // Interpolate player position smoothly at 60/90/120 Hz, while applying immediate
+  // uninterpolated look yaw/pitch (zero 20ms camera interpolation lag).
   const px = lerp(prevPlayer.pos.x, currPlayer.pos.x, alpha);
   const py = lerp(prevPlayer.pos.y, currPlayer.pos.y, alpha);
   const pz = lerp(prevPlayer.pos.z, currPlayer.pos.z, alpha);
-  const yaw = lerpAngle(prevPlayer.yaw, currPlayer.yaw, alpha);
-  const pitch = clamp(lerp(prevPlayer.pitch, currPlayer.pitch, alpha), -1.45, 1.45);
+  const yaw =
+    options?.liveYaw !== undefined && Number.isFinite(options.liveYaw)
+      ? options.liveYaw
+      : currPlayer.yaw;
+  const rawPitch =
+    options?.livePitch !== undefined && Number.isFinite(options.livePitch)
+      ? options.livePitch
+      : currPlayer.pitch;
+  const pitch = clamp(rawPitch, -1.45, 1.45);
 
   const vx = lerp(prevPlayer.vel.x, currPlayer.vel.x, alpha);
   const vz = lerp(prevPlayer.vel.z, currPlayer.vel.z, alpha);
@@ -250,12 +256,13 @@ export function computeCameraRig(
     }
   }
 
-  // Dynamic speed FOV kick (+0..12 deg during high-speed slide/bhop/grind), with optional Blind squeeze
-  const baseFov = clamp(
-    settings.fov + (blindChallengeActive ? BLIND_CHALLENGE_FOV_DELTA_DEG : 0),
-    FOV_MIN,
-    FOV_MAX,
-  );
+  // Dynamic speed FOV kick (+0..12 deg during high-speed slide/bhop/grind), with Blind / Darkness squeeze
+  const visibilityFovDelta = blindChallengeActive
+    ? BLIND_CHALLENGE_FOV_DELTA_DEG
+    : darknessActive
+      ? DARKNESS_FOV_DELTA_DEG
+      : 0;
+  const baseFov = clamp(settings.fov + visibilityFovDelta, FOV_MIN, FOV_MAX);
   const speedNorm = clamp((horizSpeed - SPEED_FOV_START) / (SPEED_FOV_FULL - SPEED_FOV_START), 0, 1);
   const kineticBonus =
     currPlayer.movementState === 'Sliding' || currPlayer.movementState === 'Grinding' ? 1.5 : 0;
@@ -350,11 +357,37 @@ export function computeCameraRig(
       const sample = terrain.sample(sx, sz);
 
       if (sy < sample.height + MIN_TERRAIN_CLEARANCE) {
-        const prevClear = (desiredDist * (step - 1)) / RAYMARCH_STEPS;
-        actualDistance = Math.max(MIN_3RD_PULL_DISTANCE, prevClear);
+        let lo = (desiredDist * (step - 1)) / RAYMARCH_STEPS;
+        let hi = dist;
+        for (let r = 0; r < RAYMARCH_REFINE_STEPS; r++) {
+          const mid = (lo + hi) * 0.5;
+          const mx = pivotX + backX * mid;
+          const my = pivotY + backY * mid;
+          const mz = pivotZ + backZ * mid;
+          const midSample = terrain.sample(mx, mz);
+          if (my < midSample.height + MIN_TERRAIN_CLEARANCE) {
+            hi = mid;
+          } else {
+            lo = mid;
+          }
+        }
+        actualDistance = Math.max(MIN_3RD_PULL_DISTANCE, lo);
         break;
       }
     }
+  }
+
+  // Smooth outward camera distance recovery after terrain pull-in (instant pull-in when obstructed)
+  if (
+    options?.prevActualDistance !== undefined &&
+    Number.isFinite(options.prevActualDistance) &&
+    options.dtSec !== undefined &&
+    Number.isFinite(options.dtSec) &&
+    options.dtSec > 0 &&
+    actualDistance > options.prevActualDistance
+  ) {
+    const recoverAlpha = 1 - Math.exp(-CAM_DIST_RECOVER_RATE * options.dtSec);
+    actualDistance = lerp(options.prevActualDistance, actualDistance, recoverAlpha);
   }
 
   let camX = pivotX + backX * actualDistance + shakeOffset.x;

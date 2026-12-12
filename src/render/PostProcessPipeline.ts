@@ -164,6 +164,9 @@ export class PostProcessPipeline {
       const rtW = Math.max(1, Math.floor(w * effDpr));
       const rtH = Math.max(1, Math.floor(h * effDpr));
 
+      // Preserve cumulative drawCalls & triangles across EffectComposer passes
+      renderer.info.autoReset = false;
+
       // HalfFloatType HDR render target preserves emissives > 1.0 for clean selective bloom
       const isWebGL2 = renderer.capabilities.isWebGL2;
       const rt = new THREE.WebGLRenderTarget(rtW, rtH, {

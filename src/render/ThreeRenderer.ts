@@ -13,8 +13,6 @@
 
 import * as THREE from 'three';
 import {
-  CAMERA_1ST_EYE_HEIGHT,
-  CAMERA_3RD_OFFSET_Y,
   CAMERA_3RD_OFFSET_Z,
   DEFAULT_RENDER_SETTINGS,
   FOV_MAX,
@@ -32,6 +30,13 @@ import {
 } from '../contracts/index';
 import { AssetRegistry } from '../assets/AssetRegistry';
 import { disposePixelLabelCache } from '../assets/PixelBitmapFont';
+import {
+  addShakeTrauma,
+  computeCameraRig,
+  createMilkShakeState,
+  stepMilkShake,
+  type MilkShakeState,
+} from '../sim/camera';
 import {
   createSkyDomeMaterial,
   setGlobalPointLight,
@@ -478,9 +483,15 @@ export class ThreeRenderer implements IRenderer {
   private elapsedTimeSec = 0;
   private smoothedFps = 60;
   private lastFrameMs = 16.67;
-  private currentFov = DEFAULT_RENDER_SETTINGS.fov;
-  private currentCamDist = CAMERA_3RD_OFFSET_Z;
-  private shakeTrauma = 0;
+  private currentFov: number = DEFAULT_RENDER_SETTINGS.fov;
+  private currentCamDist: number = CAMERA_3RD_OFFSET_Z;
+  private bossPullbackOffset = 0;
+  private readonly milkShake: MilkShakeState = createMilkShakeState(2.4);
+  private hasLiveLook = false;
+  private liveLookYaw = 0;
+  private liveLookPitch = 0;
+  private lastDrawCalls = 0;
+  private lastTriangles = 0;
   private lastInterpAlpha = 1;
   private lastEnemyCount = 0;
   private lastProjectileCount = 0;
@@ -541,6 +552,16 @@ export class ThreeRenderer implements IRenderer {
   public toggleFullMap(): boolean { return this.minimap.toggleFullMap(); }
   public setFullMapOpen(open: boolean): void { this.minimap.setFullMapOpen(open); }
   public isFullMapOpen(): boolean { return this.minimap.isFullMapOpen(); }
+  public setLiveLookAngles(yaw: number, pitch: number): void {
+    if (Number.isFinite(yaw) && Number.isFinite(pitch)) {
+      this.liveLookYaw = yaw;
+      this.liveLookPitch = pitch;
+      this.hasLiveLook = true;
+    }
+  }
+  public clearLiveLookAngles(): void {
+    this.hasLiveLook = false;
+  }
 
   // ---- IRenderer Implementation ----
 
@@ -565,6 +586,7 @@ export class ThreeRenderer implements IRenderer {
         });
         gl.outputColorSpace = THREE.SRGBColorSpace;
         gl.toneMapping = THREE.NoToneMapping;
+        gl.info.autoReset = false;
         gl.domElement.style.display = 'block';
         gl.domElement.style.width = '100%';
         gl.domElement.style.height = '100%';
@@ -618,6 +640,8 @@ export class ThreeRenderer implements IRenderer {
     this.skyDomeMat.dispose();
     disposePixelLabelCache();
     this.container = null;
+    this.lastDrawCalls = 0;
+    this.lastTriangles = 0;
   }
 
   public resize(width: number, height: number, devicePixelRatio = 1): void {
@@ -693,7 +717,9 @@ export class ThreeRenderer implements IRenderer {
     this.minimap.bakeTerrain(mapId, terrain);
     this.vfxPool.clear();
     this.floatingText.clear();
-    this.shakeTrauma = 0;
+    this.milkShake.trauma = 0;
+    this.bossPullbackOffset = 0;
+    this.currentCamDist = this.settings.cameraDistance || CAMERA_3RD_OFFSET_Z;
   }
 
   private triggerFlashLight(x: number, y: number, z: number, r: number, g: number, b: number, energy: number): void {
@@ -855,9 +881,12 @@ export class ThreeRenderer implements IRenderer {
     this.vfxPool.update(dtSec);
 
     if (this.renderer) {
+      this.renderer.info.reset();
       if (!this.postProcess.render()) {
         this.renderer.render(this.scene, this.camera);
       }
+      this.lastDrawCalls = this.renderer.info.render.calls;
+      this.lastTriangles = this.renderer.info.render.triangles;
     }
 
     this.floatingText.render(this.camera, dtSec, currState);
@@ -865,13 +894,12 @@ export class ThreeRenderer implements IRenderer {
   }
 
   public getPerfMetrics(): DebugPerfMetrics {
-    const info = this.renderer?.info.render;
     return {
       fps: Math.round(this.smoothedFps),
       frameTimeMs: Math.round(this.lastFrameMs * 100) / 100,
       simStepMs: 0,
-      drawCalls: info ? info.calls : 0,
-      triangles: info ? info.triangles : 0,
+      drawCalls: this.lastDrawCalls,
+      triangles: this.lastTriangles,
       activeEnemies: this.lastEnemyCount,
       activeProjectiles: this.lastProjectileCount,
       interpAlpha: this.lastInterpAlpha,
@@ -1090,7 +1118,7 @@ export class ThreeRenderer implements IRenderer {
   }
 
   private addShakeTrauma(amount: number): void {
-    this.shakeTrauma = Math.min(1.0, this.shakeTrauma + amount);
+    addShakeTrauma(this.milkShake, amount);
   }
 
   private updateCamera(
@@ -1102,18 +1130,16 @@ export class ThreeRenderer implements IRenderer {
     const p0 = prevState.player;
     const p1 = currState.player;
 
-    const px = p0.pos.x + (p1.pos.x - p0.pos.x) * alpha;
-    const py = p0.pos.y + (p1.pos.y - p0.pos.y) * alpha;
-    const pz = p0.pos.z + (p1.pos.z - p0.pos.z) * alpha;
-
-    const yaw = lerpAngle(p0.yaw, p1.yaw, alpha);
-    const pitch = Math.max(-1.35, Math.min(1.35, p0.pitch + (p1.pitch - p0.pitch) * alpha));
-
     if (
       currState.phase === 'title' ||
       currState.phase === 'character_select' ||
       currState.phase === 'map_select'
     ) {
+      const px = p0.pos.x + (p1.pos.x - p0.pos.x) * alpha;
+      const py = p0.pos.y + (p1.pos.y - p0.pos.y) * alpha;
+      const pz = p0.pos.z + (p1.pos.z - p0.pos.z) * alpha;
+      const yaw = lerpAngle(p0.yaw, p1.yaw, alpha);
+
       // Hero Showcase Telephoto Lens (48° dramatic portrait lens framing the sculpted hero!)
       const showcaseFov = 48;
       if (Math.abs(this.camera.fov - showcaseFov) > 0.05) {
@@ -1154,89 +1180,69 @@ export class ThreeRenderer implements IRenderer {
       return;
     }
 
-    const hSpeed = Math.hypot(p1.vel.x, p1.vel.z);
-    const speedFactor = Math.max(0, Math.min(1, (hSpeed - 11.0) / 17.0));
-    const slideBonus = p1.isSliding || p1.railId !== null ? 2.5 : 0;
-    const targetFov = Math.min(132, this.settings.fov + speedFactor * 12.0 + slideBonus);
-    this.currentFov += (targetFov - this.currentFov) * Math.min(1, dtSec * 8.5);
-    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
-      this.camera.fov = this.currentFov;
-      this.camera.updateProjectionMatrix();
-    }
+    // Advance spring-damped MilkShake state
+    stepMilkShake(this.milkShake, dtSec);
 
-    this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 2.4);
-    const shakeAmt = this.shakeTrauma * this.shakeTrauma * this.settings.screenShakeIntensity;
-    const shakeX = shakeAmt > 0.001 ? Math.sin(this.elapsedTimeSec * 57.3) * shakeAmt * 0.65 : 0;
-    const shakeY = shakeAmt > 0.001 ? Math.cos(this.elapsedTimeSec * 49.1) * shakeAmt * 0.55 : 0;
-    const shakeRoll = shakeAmt > 0.001 ? Math.sin(this.elapsedTimeSec * 41.7) * shakeAmt * 0.045 : 0;
+    const chId = currState.challengeId;
+    const isBlind =
+      chId !== null &&
+      (chId === 'Blind' || chId === 'blind' || chId.indexOf('Blind') >= 0 || chId.indexOf('blind') >= 0);
 
-    const cosPitch = Math.cos(pitch);
-    const sinPitch = Math.sin(pitch);
-    const fwdX = -Math.sin(yaw) * cosPitch;
-    const fwdY = sinPitch;
-    const fwdZ = -Math.cos(yaw) * cosPitch;
-
-    if (this.settings.cameraMode === 'first') {
-      const eyeHeight = p1.isSliding ? CAMERA_1ST_EYE_HEIGHT * 0.56 : CAMERA_1ST_EYE_HEIGHT;
-      this._camPos.set(px + shakeX * 0.25, py + eyeHeight + shakeY * 0.25, pz);
-      this._lookAt.set(
-        this._camPos.x + fwdX * 12,
-        this._camPos.y + fwdY * 12,
-        this._camPos.z + fwdZ * 12,
-      );
-      this.camera.position.copy(this._camPos);
-      this.camera.lookAt(this._lookAt);
-      if (Math.abs(shakeRoll) > 0.0005) {
-        this.camera.rotation.z += shakeRoll;
-      }
-      return;
-    }
-
-    const desiredDist = Math.max(4.5, this.settings.cameraDistance || CAMERA_3RD_OFFSET_Z);
-    const pivotY = p1.isSliding ? CAMERA_3RD_OFFSET_Y * 0.72 : CAMERA_3RD_OFFSET_Y;
-    this._targetPos.set(px, py + pivotY, pz);
-    this._camOffset.set(-fwdX, -fwdY + 0.14, -fwdZ).normalize();
-
-    let safeDist = desiredDist;
-    if (this.currentTerrain) {
-      const steps = 6;
-      for (let s = 1; s <= steps; s++) {
-        const probeD = (desiredDist * s) / steps;
-        const testX = this._targetPos.x + this._camOffset.x * probeD;
-        const testY = this._targetPos.y + this._camOffset.y * probeD;
-        const testZ = this._targetPos.z + this._camOffset.z * probeD;
-        const floorY = this.currentTerrain.sample(testX, testZ).height + 1.15;
-        if (testY < floorY) {
-          safeDist = Math.min(safeDist, Math.max(2.6, probeD - 0.6));
+    let bossArenaActive =
+      currState.mapId === 'FinalBossMap' ||
+      currState.stageBossId !== null ||
+      currState.bigBobId !== null ||
+      currState.finalBossId !== null;
+    if (!bossArenaActive) {
+      for (let i = 0; i < currState.enemies.length; i++) {
+        const e = currState.enemies[i]!;
+        if (e.isBoss && e.hp > 0) {
+          bossArenaActive = true;
           break;
         }
       }
     }
 
-    const distRate = safeDist < this.currentCamDist ? 18.0 : 7.5;
-    this.currentCamDist += (safeDist - this.currentCamDist) * Math.min(1, dtSec * distRate);
-
-    this._camPos.set(
-      this._targetPos.x + this._camOffset.x * this.currentCamDist,
-      this._targetPos.y + this._camOffset.y * this.currentCamDist,
-      this._targetPos.z + this._camOffset.z * this.currentCamDist,
+    // Pure math camera rig: 12-step terrain raymarch, boss pull-back, Blind/Darkness FOV squeeze,
+    // dynamic speed FOV kick, positional smoothing, and immediate live look yaw/pitch.
+    const rig = computeCameraRig(
+      p0,
+      p1,
+      alpha,
+      this.settings,
+      this.currentTerrain,
+      this.milkShake.trauma,
+      this.milkShake.phaseSec,
+      {
+        blindChallenge: isBlind,
+        darknessActive: currState.darknessActive,
+        bossArenaActive,
+        prevBossPullbackOffset: this.bossPullbackOffset,
+        prevActualDistance: this.currentCamDist,
+        dtSec,
+        liveYaw: this.hasLiveLook ? this.liveLookYaw : undefined,
+        livePitch: this.hasLiveLook ? this.liveLookPitch : undefined,
+      },
     );
 
-    if (this.currentTerrain) {
-      const minY = this.currentTerrain.sample(this._camPos.x, this._camPos.z).height + 0.95;
-      if (this._camPos.y < minY) {
-        this._camPos.y = minY;
-      }
+    this.bossPullbackOffset = rig.bossPullbackOffset ?? 0;
+    if (rig.mode === 'third') {
+      this.currentCamDist = rig.actualDistance;
     }
 
-    this._right.set(Math.cos(yaw), 0, -Math.sin(yaw));
-    this._camPos.addScaledVector(this._right, shakeX);
-    this._camPos.addScaledVector(this._up, shakeY);
+    const targetFov = Math.min(132, rig.fovDeg);
+    this.currentFov += (targetFov - this.currentFov) * Math.min(1, dtSec * 10.0);
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
 
+    this._camPos.set(rig.position.x, rig.position.y, rig.position.z);
+    this._lookAt.set(rig.lookTarget.x, rig.lookTarget.y, rig.lookTarget.z);
     this.camera.position.copy(this._camPos);
-    this.camera.lookAt(this._targetPos);
-    if (Math.abs(shakeRoll) > 0.0005) {
-      this.camera.rotation.z += shakeRoll;
+    this.camera.lookAt(this._lookAt);
+    if (Math.abs(rig.shakeRollRad) > 0.0005) {
+      this.camera.rotateZ(rig.shakeRollRad);
     }
   }
 }

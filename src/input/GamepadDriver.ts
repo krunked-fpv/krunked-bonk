@@ -71,6 +71,7 @@ const BTN_DPAD_RIGHT = 15;
 const TRIGGER_THRESHOLD = 0.25;
 const MAX_NEUTRAL_CLAMP = 0.25;
 const AUTO_CALIBRATION_SAMPLES = 8;
+const STEADY_SAMPLE_EPS = 0.03;
 const RIGHT_STICK_YAW_RAD_PER_SEC = 3.1;
 const RIGHT_STICK_PITCH_RAD_PER_SEC = 2.25;
 const STICK_NAV_THRESHOLD = 0.55;
@@ -196,10 +197,20 @@ export class GamepadDriver {
   private detectedProfile: GamepadProfile = 'xbox';
 
   private neutralOffset: GamepadNeutralOffset = { lx: 0, ly: 0, rx: 0, ry: 0 };
+  private restingAnchor: GamepadNeutralOffset = { lx: 0, ly: 0, rx: 0, ry: 0 };
+  private lastRawAxes: GamepadNeutralOffset | null = null;
   private autoCalibSamples: GamepadNeutralOffset[] = [];
   private autoCalibrated = false;
+  private userSwapConfirmCancel = false;
 
   private prevButtons: boolean[] = [];
+  private latchedJumpPressed = false;
+  private latchedInteractPressed = false;
+  private latchedPausePressed = false;
+  private latchedRerollPressed = false;
+  private latchedBanishPressed = false;
+  private latchedSkipPressed = false;
+
   private navHoldDir: NavDir | null = null;
   private navHoldTimer = 0;
   private navRepeatTimer = 0;
@@ -229,11 +240,39 @@ export class GamepadDriver {
     }
     this.prevButtons = [];
     this.navHoldDir = null;
+    this.consumeSimEdges();
+  }
+
+  public consumeSimEdges(): void {
+    this.latchedJumpPressed = false;
+    this.latchedInteractPressed = false;
+    this.latchedPausePressed = false;
+    this.latchedRerollPressed = false;
+    this.latchedBanishPressed = false;
+    this.latchedSkipPressed = false;
+  }
+
+  public captureRestingAnchor(): void {
+    const gp = this.getActiveGamepad();
+    if (!gp) return;
+    this.restingAnchor = {
+      lx: gp.axes[0] ?? 0,
+      ly: gp.axes[1] ?? 0,
+      rx: gp.axes[2] ?? 0,
+      ry: gp.axes[3] ?? 0,
+    };
+  }
+
+  private isSwapConfirmCancelEnabled(): boolean {
+    return this.calibration.swapConfirmCancel || this.getProfile() === 'switch';
   }
 
   public setCalibration(calibration: GamepadCalibration): void {
+    this.userSwapConfirmCancel = Boolean(calibration.swapConfirmCancel);
+    const activeProfile = this.isConnected() ? this.detectedProfile : calibration.profile;
     this.calibration = {
       ...calibration,
+      profile: activeProfile,
       deadzone: clamp(
         Number.isFinite(calibration.deadzone) ? calibration.deadzone : GAMEPAD_DEADZONE_DEFAULT,
         0.02,
@@ -241,13 +280,15 @@ export class GamepadDriver {
       ),
       sensitivityX: clamp(Number.isFinite(calibration.sensitivityX) ? calibration.sensitivityX : 1.0, 0.1, 5.0),
       sensitivityY: clamp(Number.isFinite(calibration.sensitivityY) ? calibration.sensitivityY : 1.0, 0.1, 5.0),
+      swapConfirmCancel: activeProfile === 'switch' ? true : this.userSwapConfirmCancel,
     };
   }
 
   public getCalibration(): GamepadCalibration {
     return {
       ...this.calibration,
-      profile: this.isConnected() ? this.detectedProfile : this.calibration.profile,
+      profile: this.getProfile(),
+      swapConfirmCancel: this.isSwapConfirmCancelEnabled(),
     };
   }
 
@@ -277,12 +318,20 @@ export class GamepadDriver {
   public calibrateNeutral(): boolean {
     const gp = this.getActiveGamepad();
     if (!gp) return false;
-    this.neutralOffset = {
-      lx: clamp(gp.axes[0] ?? 0, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
-      ly: clamp(gp.axes[1] ?? 0, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
-      rx: clamp(gp.axes[2] ?? 0, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
-      ry: clamp(gp.axes[3] ?? 0, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+    const raw: GamepadNeutralOffset = {
+      lx: gp.axes[0] ?? 0,
+      ly: gp.axes[1] ?? 0,
+      rx: gp.axes[2] ?? 0,
+      ry: gp.axes[3] ?? 0,
     };
+    this.neutralOffset = {
+      lx: clamp(raw.lx, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+      ly: clamp(raw.ly, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+      rx: clamp(raw.rx, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+      ry: clamp(raw.ry, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+    };
+    this.restingAnchor = { ...raw };
+    this.lastRawAxes = { ...raw };
     this.autoCalibrated = true;
     this.autoCalibSamples = [];
     return true;
@@ -330,7 +379,7 @@ export class GamepadDriver {
     }
   }
 
-  public poll(dtSec: number, phase: GamePhase): GamepadPollResult {
+  public poll(dtSec: number, phase: GamePhase, clearSimEdges = true): GamepadPollResult {
     const empty: GamepadPollResult = {
       moveX: 0,
       moveZ: 0,
@@ -356,15 +405,21 @@ export class GamepadDriver {
     if (!gp) {
       this.prevButtons = [];
       this.navHoldDir = null;
+      this.consumeSimEdges();
       return empty;
     }
 
     this.sampleAutoNeutral(gp);
 
-    const rawLx = (gp.axes[0] ?? 0) - this.neutralOffset.lx;
-    const rawLy = (gp.axes[1] ?? 0) - this.neutralOffset.ly;
-    const rawRx = (gp.axes[2] ?? 0) - this.neutralOffset.rx;
-    const rawRy = (gp.axes[3] ?? 0) - this.neutralOffset.ry;
+    const axisLx = gp.axes[0] ?? 0;
+    const axisLy = gp.axes[1] ?? 0;
+    const axisRx = gp.axes[2] ?? 0;
+    const axisRy = gp.axes[3] ?? 0;
+
+    const rawLx = axisLx - this.neutralOffset.lx;
+    const rawLy = axisLy - this.neutralOffset.ly;
+    const rawRx = axisRx - this.neutralOffset.rx;
+    const rawRy = axisRy - this.neutralOffset.ry;
 
     const dz = this.calibration.deadzone;
     const [lx, ly, lMag] = applyRadialDeadzone(rawLx, rawLy, dz);
@@ -373,19 +428,38 @@ export class GamepadDriver {
     const btnCount = Math.max(16, gp.buttons.length);
     const currButtons: boolean[] = new Array(btnCount);
     const pressedButtons: boolean[] = new Array(btnCount);
-    let anyButtonDown = false;
+    let anyButtonPressed = false;
 
     for (let i = 0; i < btnCount; i++) {
       const threshold = i === BTN_LT || i === BTN_RT ? TRIGGER_THRESHOLD : 0.5;
       const down = isButtonDown(gp, i, threshold);
       currButtons[i] = down;
-      pressedButtons[i] = down && !(this.prevButtons[i] ?? false);
-      if (down) anyButtonDown = true;
+      const pressed = down && !(this.prevButtons[i] ?? false);
+      pressedButtons[i] = pressed;
+      if (pressed) anyButtonPressed = true;
     }
     this.prevButtons = currButtons;
 
-    const hasStickActivity = lMag > 0 || Math.hypot(rx, ry) > 0;
-    const hasActivity = anyButtonDown || hasStickActivity;
+    // Require either an actual button press OR post-calibration stick delta exceeding deadzone
+    // from resting baseline so idle/drifting desk controllers never hijack keyboard/mouse mode.
+    const claimDeadzone = Math.max(dz, GAMEPAD_DEADZONE_DEFAULT);
+    if (this.autoCalibrated) {
+      // If a stick returns inside the calibrated deadzone, re-center its resting anchor
+      if (lMag === 0) {
+        this.restingAnchor.lx = axisLx;
+        this.restingAnchor.ly = axisLy;
+      }
+      if (rx === 0 && ry === 0) {
+        this.restingAnchor.rx = axisRx;
+        this.restingAnchor.ry = axisRy;
+      }
+    }
+    const deltaL = Math.hypot(axisLx - this.restingAnchor.lx, axisLy - this.restingAnchor.ly);
+    const deltaR = Math.hypot(axisRx - this.restingAnchor.rx, axisRy - this.restingAnchor.ry);
+    const hasPostCalibStickClaim =
+      this.autoCalibrated &&
+      ((lMag > 0 && deltaL > claimDeadzone) || (Math.hypot(rx, ry) > 0 && deltaR > claimDeadzone));
+    const hasActivity = anyButtonPressed || hasPostCalibStickClaim;
     if (hasActivity) {
       this.onActivityCallback?.();
     }
@@ -394,10 +468,13 @@ export class GamepadDriver {
     const uiActions: UiNavAction[] = [];
 
     if (phase === 'playing') {
-      // Reset menu repeat timers while playing
+      // Reset menu repeat timers & non-playing draft latches while playing
       this.navHoldDir = null;
       this.navHoldTimer = 0;
       this.navRepeatTimer = 0;
+      this.latchedRerollPressed = false;
+      this.latchedBanishPressed = false;
+      this.latchedSkipPressed = false;
 
       // Forward is -Y on standard left stick
       const moveX = lx || 0;
@@ -411,34 +488,62 @@ export class GamepadDriver {
       const ltHeld = readButtonValue(gp, BTN_LT) >= TRIGGER_THRESHOLD || currButtons[BTN_LT];
       const rtHeld = readButtonValue(gp, BTN_RT) >= TRIGGER_THRESHOLD || currButtons[BTN_RT];
 
-      return {
+      // Latch sim-consumed edges across high-refresh render frames until sim.step() executes
+      if (pressedButtons[BTN_SOUTH] || pressedButtons[BTN_LB]) {
+        this.latchedJumpPressed = true;
+      }
+      if (pressedButtons[BTN_WEST] || pressedButtons[BTN_RB]) {
+        this.latchedInteractPressed = true;
+      }
+      if (pressedButtons[BTN_START]) {
+        this.latchedPausePressed = true;
+      }
+
+      const result: GamepadPollResult = {
         moveX,
         moveZ,
         lookDeltaYaw,
         lookDeltaPitch,
-        jump: currButtons[BTN_SOUTH],
-        jumpPressed: pressedButtons[BTN_SOUTH],
+        jump: currButtons[BTN_SOUTH] || currButtons[BTN_LB],
+        jumpPressed: this.latchedJumpPressed,
         crouchSlide: currButtons[BTN_EAST] || ltHeld || currButtons[BTN_L3],
         fireHeld: rtHeld,
-        interactPressed: pressedButtons[BTN_WEST],
-        cameraTogglePressed: pressedButtons[BTN_R3] || pressedButtons[BTN_BACK],
-        pausePressed: pressedButtons[BTN_START],
-        mapTogglePressed: pressedButtons[BTN_NORTH],
+        interactPressed: this.latchedInteractPressed,
+        cameraTogglePressed: pressedButtons[BTN_NORTH] || pressedButtons[BTN_R3],
+        pausePressed: this.latchedPausePressed,
+        mapTogglePressed: pressedButtons[BTN_BACK],
         rerollPressed: false,
         banishPressed: false,
         skipPressed: false,
-        activeSkillPressed: pressedButtons[BTN_LB] || pressedButtons[BTN_RB],
+        activeSkillPressed: false,
         uiActions,
         hasActivity,
       };
+
+      if (clearSimEdges) {
+        this.consumeSimEdges();
+      }
+      return result;
+    }
+
+    // Clear gameplay-only latches outside active gameplay
+    this.latchedJumpPressed = false;
+    this.latchedInteractPressed = false;
+    this.latchedPausePressed = false;
+    if (!DRAFT_PHASES.has(phase)) {
+      this.latchedRerollPressed = false;
+      this.latchedBanishPressed = false;
+      this.latchedSkipPressed = false;
     }
 
     // Non-playing phases: repeat-gated D-pad & left-stick navigation
+    // Only navigate via left stick when calibrated and deflected past resting baseline
+    const stickNavAllowed = this.autoCalibrated && deltaL > claimDeadzone;
     let dir: NavDir | null = null;
-    if (currButtons[BTN_DPAD_UP] || ly < -STICK_NAV_THRESHOLD) dir = 'up';
-    else if (currButtons[BTN_DPAD_DOWN] || ly > STICK_NAV_THRESHOLD) dir = 'down';
-    else if (currButtons[BTN_DPAD_LEFT] || lx < -STICK_NAV_THRESHOLD) dir = 'left';
-    else if (currButtons[BTN_DPAD_RIGHT] || lx > STICK_NAV_THRESHOLD) dir = 'right';
+    if (currButtons[BTN_DPAD_UP] || (stickNavAllowed && ly < -STICK_NAV_THRESHOLD)) dir = 'up';
+    else if (currButtons[BTN_DPAD_DOWN] || (stickNavAllowed && ly > STICK_NAV_THRESHOLD)) dir = 'down';
+    else if (currButtons[BTN_DPAD_LEFT] || (stickNavAllowed && lx < -STICK_NAV_THRESHOLD)) dir = 'left';
+    else if (currButtons[BTN_DPAD_RIGHT] || (stickNavAllowed && lx > STICK_NAV_THRESHOLD)) dir = 'right';
 
     if (dir !== null) {
       if (dir !== this.navHoldDir) {
@@ -462,8 +567,9 @@ export class GamepadDriver {
       this.navRepeatTimer = 0;
     }
 
-    const confirmIdx = this.calibration.swapConfirmCancel ? BTN_EAST : BTN_SOUTH;
-    const cancelIdx = this.calibration.swapConfirmCancel ? BTN_SOUTH : BTN_EAST;
+    const swapConfirmCancel = this.isSwapConfirmCancelEnabled();
+    const confirmIdx = swapConfirmCancel ? BTN_EAST : BTN_SOUTH;
+    const cancelIdx = swapConfirmCancel ? BTN_SOUTH : BTN_EAST;
 
     if (pressedButtons[confirmIdx]) uiActions.push('confirm');
     if (pressedButtons[cancelIdx]) uiActions.push('cancel');
@@ -471,31 +577,32 @@ export class GamepadDriver {
     if (pressedButtons[BTN_RB]) uiActions.push('tab_next');
     if (pressedButtons[BTN_START]) uiActions.push('pause');
 
-    let rerollPressed = false;
-    let banishPressed = false;
-    let skipPressed = false;
-
     if (pressedButtons[BTN_WEST]) {
       uiActions.push('reroll');
-      if (DRAFT_PHASES.has(phase)) rerollPressed = true;
+      if (DRAFT_PHASES.has(phase)) this.latchedRerollPressed = true;
     }
     if (pressedButtons[BTN_NORTH]) {
       uiActions.push('banish');
-      if (DRAFT_PHASES.has(phase)) banishPressed = true;
+      if (DRAFT_PHASES.has(phase)) this.latchedBanishPressed = true;
     }
     if (pressedButtons[BTN_BACK]) {
       uiActions.push('skip');
-      if (DRAFT_PHASES.has(phase)) skipPressed = true;
+      if (DRAFT_PHASES.has(phase)) this.latchedSkipPressed = true;
     }
 
-    return {
+    const result: GamepadPollResult = {
       ...empty,
-      rerollPressed,
-      banishPressed,
-      skipPressed,
+      rerollPressed: this.latchedRerollPressed,
+      banishPressed: this.latchedBanishPressed,
+      skipPressed: this.latchedSkipPressed,
       uiActions,
       hasActivity,
     };
+
+    if (clearSimEdges) {
+      this.consumeSimEdges();
+    }
+    return result;
   }
 
   private sampleAutoNeutral(gp: Gamepad): void {
@@ -505,9 +612,18 @@ export class GamepadDriver {
     const rx = gp.axes[2] ?? 0;
     const ry = gp.axes[3] ?? 0;
 
-    // Only collect samples when both sticks appear to be at rest (inside drift ceiling)
-    if (Math.hypot(lx, ly) < MAX_NEUTRAL_CLAMP && Math.hypot(rx, ry) < MAX_NEUTRAL_CLAMP) {
-      this.autoCalibSamples.push({ lx, ly, rx, ry });
+    const sample: GamepadNeutralOffset = { lx, ly, rx, ry };
+    const prev = this.lastRawAxes;
+    const isSteady =
+      prev === null ||
+      (Math.abs(lx - prev.lx) <= STEADY_SAMPLE_EPS &&
+        Math.abs(ly - prev.ly) <= STEADY_SAMPLE_EPS &&
+        Math.abs(rx - prev.rx) <= STEADY_SAMPLE_EPS &&
+        Math.abs(ry - prev.ry) <= STEADY_SAMPLE_EPS);
+    this.lastRawAxes = sample;
+
+    if (isSteady) {
+      this.autoCalibSamples.push(sample);
       if (this.autoCalibSamples.length >= AUTO_CALIBRATION_SAMPLES) {
         let slx = 0;
         let sly = 0;
@@ -520,14 +636,22 @@ export class GamepadDriver {
           sry += s.ry;
         }
         const n = this.autoCalibSamples.length;
+        const avgLx = slx / n;
+        const avgLy = sly / n;
+        const avgRx = srx / n;
+        const avgRy = sry / n;
         this.neutralOffset = {
-          lx: clamp(slx / n, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
-          ly: clamp(sly / n, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
-          rx: clamp(srx / n, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
-          ry: clamp(sry / n, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+          lx: clamp(avgLx, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+          ly: clamp(avgLy, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+          rx: clamp(avgRx, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
+          ry: clamp(avgRy, -MAX_NEUTRAL_CLAMP, MAX_NEUTRAL_CLAMP),
         };
+        this.restingAnchor = { lx: avgLx, ly: avgLy, rx: avgRx, ry: avgRy };
         this.autoCalibrated = true;
       }
+    } else {
+      // Stick moved during calibration window: restart steady baseline capture
+      this.autoCalibSamples = [sample];
     }
   }
 
@@ -568,10 +692,20 @@ export class GamepadDriver {
     this.activeId = pad.id;
     this.detectedProfile = detectGamepadProfile(pad.id);
     this.calibration.profile = this.detectedProfile;
+    this.calibration.swapConfirmCancel =
+      this.detectedProfile === 'switch' ? true : this.userSwapConfirmCancel;
     this.neutralOffset = { lx: 0, ly: 0, rx: 0, ry: 0 };
+    this.restingAnchor = {
+      lx: pad.axes[0] ?? 0,
+      ly: pad.axes[1] ?? 0,
+      rx: pad.axes[2] ?? 0,
+      ry: pad.axes[3] ?? 0,
+    };
+    this.lastRawAxes = null;
     this.autoCalibSamples = [];
     this.autoCalibrated = false;
     this.prevButtons = [];
+    this.consumeSimEdges();
   }
 
   private refreshConnectedPad(): void {
@@ -590,6 +724,7 @@ export class GamepadDriver {
       this.activeId = '';
       this.prevButtons = [];
       this.navHoldDir = null;
+      this.consumeSimEdges();
       this.refreshConnectedPad();
     }
   };

@@ -191,6 +191,7 @@ const PERCENT_STAT_LABELS: Record<string, string> = {
   ProjectileSpeed: 'Proj Speed',
   Duration: 'Duration',
   AttackRange: 'Range',
+  JumpHeight: 'Jump Height',
   AirControl: 'Air Control',
   SlideSpeedMultiplier: 'Slide Speed',
   SlideAcceleration: 'Slide Accel',
@@ -202,11 +203,10 @@ const PERCENT_STAT_LABELS: Record<string, string> = {
 
 const FLAT_STAT_META: Record<string, { label: string; unit?: string }> = {
   MaxHealth: { label: 'Max HP' },
-  HealthRegen: { label: 'HP/s' },
+  HealthRegen: { label: 'HP/min' },
   Overheal: { label: 'Overheal' },
   Shield: { label: 'Shield' },
   ShieldRegen: { label: 'Shield/s' },
-  JumpHeight: { label: 'Jump' },
   ExtraJumps: { label: 'Extra Jump' },
   PickupRange: { label: 'Pickup', unit: 'm' },
   ProjectileCount: { label: 'Proj' },
@@ -2104,6 +2104,7 @@ export class MenusOverlay {
     const fpsOptions: readonly { value: FpsCap; label: string }[] = [
       { value: 30, label: '30 FPS' },
       { value: 60, label: '60 FPS' },
+      { value: 90, label: '90 FPS' },
       { value: 120, label: '120 FPS' },
       { value: 0, label: 'UNLIMITED' },
     ];

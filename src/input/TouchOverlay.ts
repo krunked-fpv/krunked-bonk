@@ -312,9 +312,14 @@ export class TouchOverlay {
     this.syncDomVisibility();
   }
 
-  public pollTouchInput(): TouchInputSnapshot {
+  public pollTouchInput(clearSimEdges = true): TouchInputSnapshot {
     const scale = TOUCH_LOOK_RAD_PER_PX * this.lookSensitivity;
     const isPlaying = this.touchActive && this.phase === 'playing';
+
+    if (!isPlaying) {
+      this.jumpPressed = false;
+      this.interactPressed = false;
+    }
 
     const snapshot: TouchInputSnapshot = {
       moveX: isPlaying ? this.moveX || 0 : 0,
@@ -332,15 +337,24 @@ export class TouchOverlay {
       active: this.touchActive,
     };
 
+    // Always clear look deltas & rAF-consumed camera/map toggles
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
-    this.jumpPressed = false;
-    this.interactPressed = false;
     this.cameraTogglePressed = false;
     this.mapTogglePressed = false;
-    this.pausePressed = false;
+
+    // Clear sim-consumed edge triggers ONLY when requested (or via consumeSimEdges() after sim.step)
+    if (clearSimEdges) {
+      this.consumeSimEdges();
+    }
 
     return snapshot;
+  }
+
+  public consumeSimEdges(): void {
+    this.jumpPressed = false;
+    this.interactPressed = false;
+    this.pausePressed = false;
   }
 
   public dispose(): void {
@@ -469,6 +483,9 @@ export class TouchOverlay {
     this.lookPointerId = null;
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
+    this.cameraTogglePressed = false;
+    this.mapTogglePressed = false;
+    this.consumeSimEdges();
 
     this.jumpPointers.clear();
     this.slidePointers.clear();

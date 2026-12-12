@@ -480,7 +480,7 @@ export type GamePhase =
   | 'game_over';
 
 export type CameraMode = 'third' | 'first';
-export type FpsCap = 30 | 60 | 120 | 0;
+export type FpsCap = 30 | 60 | 90 | 120 | 0;
 export type GrassQuality = 'low' | 'med' | 'high';
 export type PlayerMovementState =
   | 'Idle'
@@ -986,6 +986,8 @@ export interface PlayerState {
   railT: number;
   railDir: 1 | -1;
   peakFallSpeed: number;
+  /** True while airborne from a Jump Pad launch; grants 1-landing fall damage immunity */
+  launchedByJumpPad?: boolean;
   hp: number;
   maxHp: number;
   shield: number;
@@ -1665,6 +1667,8 @@ export interface IInputManager {
   attach(target: unknown): void;
   detach(): void;
   pollFrame(dtSec: number, phase: GamePhase): InputFrame;
+  /** Clear latched sim-consumed edge triggers after a 50 Hz simulation tick executes */
+  consumeSimEdges(): void;
   consumeUiActions(): UiNavAction[];
   getActiveDevice(): InputDeviceKind;
   /** Strictly true ONLY when touch input has activated the transparent TouchOverlay */

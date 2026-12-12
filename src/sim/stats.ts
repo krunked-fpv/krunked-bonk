@@ -46,6 +46,7 @@ export function createBaseStatBlock(): StatBlock {
   return {
     // Survival & Defense (11)
     MaxHealth: 100,
+    /** Passive health regeneration rate in HP/min (converted uniformly via /60 to HP/sec) */
     HealthRegen: 0,
     Overheal: 0,
     Shield: 0,
@@ -98,6 +99,7 @@ export function createBaseStatBlock(): StatBlock {
 
     // Movement & Mobility (7)
     MoveSpeed: 1,
+    /** Normalized jump-height scale multiplier (1.0 = baseline jump height; +0.08 = +8% height) */
     JumpHeight: 1,
     ExtraJumps: 0,
     AirControl: 1,

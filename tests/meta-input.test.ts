@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_RENDER_SETTINGS,
+  FIXED_DT,
   GAMEPAD_DEADZONE_DEFAULT,
   SAVE_STORAGE_KEY,
   SHOP_UPGRADE_IDS,
+  type InputFrame,
   type MapId,
   type MapTier,
   type SimEvent,
@@ -14,10 +17,12 @@ import {
   getShopUpgradeCost,
   SHOP_UPGRADES,
 } from '../src/data/index';
+import { stepFixedSimAccumulator } from '../src/app/GameApp';
 import {
   computeShopUpgradeCost,
   computeTotalShopUpgradeSpent,
   createSaveManager,
+  sanitizeRenderSettings,
   type StorageLike,
 } from '../src/app/SaveManager';
 import { AudioEngine } from '../src/audio/AudioEngine';
@@ -29,7 +34,9 @@ import {
   resolveMusicTrackForContext,
 } from '../src/audio/soundManifest';
 import { detectGamepadProfile, GamepadDriver } from '../src/input/GamepadDriver';
+import { InputManager } from '../src/input/InputManager';
 import { TouchOverlay } from '../src/input/TouchOverlay';
+import { createSimEngine } from '../src/sim/engine';
 
 class MockStorage implements StorageLike {
   readonly map = new Map<string, string>();
@@ -308,6 +315,240 @@ describe('GamepadDriver profiles, calibration, deadzone, orbit & UI navigation',
     expect(navRes.rerollPressed).toBe(true);
     expect(navRes.banishPressed).toBe(true);
     expect(navRes.skipPressed).toBe(true);
+  });
+
+  it('prevents idle or drifting gamepads (pre-calibration & >0.25 drift) from hijacking KBM, auto-swaps Switch confirm/cancel, and enforces LB/RB/Y/Back bindings', () => {
+    const input = new InputManager();
+    expect(input.getActiveDevice()).toBe('keyboard_mouse');
+
+    // 1. Pre-calibration slight drift (0.18 > 0.15 deadzone) across frames 1-7 must NOT hijack KBM
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0.18, 0.0, 0.17, 0.0] }),
+    ]);
+    for (let f = 0; f < 7; f++) {
+      const frame = input.pollFrame(1 / 120, 'playing');
+      expect(input.getActiveDevice()).toBe('keyboard_mouse');
+      expect(frame.moveX).toBe(0);
+      expect(frame.moveZ).toBe(0);
+      expect(frame.lookYaw).toBe(0);
+    }
+
+    // 2. Heavy resting drift (> 0.25 clamp) across pre- AND post-calibration must NEVER hijack KBM
+    const inputHeavy = new InputManager();
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0.38, -0.32, 0.34, -0.28] }),
+    ]);
+    for (let f = 0; f < 24; f++) {
+      const frame = inputHeavy.pollFrame(1 / 120, 'playing');
+      expect(inputHeavy.getActiveDevice()).toBe('keyboard_mouse');
+      expect(frame.moveX).toBe(0);
+      expect(frame.moveZ).toBe(0);
+      expect(frame.lookYaw).toBe(0);
+      expect(frame.lookPitch).toBe(0);
+    }
+
+    // Intentional post-calibration stick push (> 0.15 delta from resting anchor) cleanly claims gamepad
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0.95, -0.32, 0.34, -0.28] }),
+    ]);
+    const claimedFrame = inputHeavy.pollFrame(1 / 120, 'playing');
+    expect(inputHeavy.getActiveDevice()).toBe('gamepad');
+    expect(claimedFrame.moveX).toBeGreaterThan(0.5);
+
+    // 3. Nintendo Switch profile auto-enables swapConfirmCancel even after default calibration sync
+    const swDriver = new GamepadDriver();
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Nintendo Switch Pro Controller (Vendor: 057e)' }),
+    ]);
+    swDriver.poll(0.02, 'title');
+    swDriver.setCalibration(DEFAULT_RENDER_SETTINGS.gamepad);
+    expect(swDriver.getProfile()).toBe('switch');
+    expect(swDriver.getCalibration().swapConfirmCancel).toBe(true);
+
+    // Switch A (BTN_EAST = 1) confirms; Switch B (BTN_SOUTH = 0) cancels
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Nintendo Switch Pro Controller (Vendor: 057e)', pressedButtons: [1] }),
+    ]);
+    const swConfirm = swDriver.poll(0.02, 'title');
+    expect(swConfirm.uiActions).toContain('confirm');
+    expect(swConfirm.uiActions).not.toContain('cancel');
+
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Nintendo Switch Pro Controller (Vendor: 057e)', pressedButtons: [0] }),
+    ]);
+    const swCancel = swDriver.poll(0.02, 'title');
+    expect(swCancel.uiActions).toContain('cancel');
+    expect(swCancel.uiActions).not.toContain('confirm');
+
+    // 4. Documented gameplay binding parity: LB=Jump, RB=Interact, Y(North)=Camera, Back=FullMap, no dead activeSkillPressed
+    const bindDriver = new GamepadDriver();
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller' })]);
+    bindDriver.calibrateNeutral();
+
+    stubNavigatorGamepads([
+      createMockGamepad({
+        id: 'Xbox Wireless Controller',
+        pressedButtons: [4, 5, 3, 8], // LB, RB, Y(North), Back
+      }),
+    ]);
+    const playRes = bindDriver.poll(0.02, 'playing');
+    expect(playRes.jump).toBe(true);
+    expect(playRes.jumpPressed).toBe(true);
+    expect(playRes.interactPressed).toBe(true);
+    expect(playRes.cameraTogglePressed).toBe(true);
+    expect(playRes.mapTogglePressed).toBe(true);
+    expect(playRes.activeSkillPressed).toBe(false);
+  });
+
+  it('latches edge-triggered inputs at 120 Hz without drops or double-fires, and fires once on multi-substep 30 Hz frames', () => {
+    const dt120 = 1 / 120; // 8.333ms (< 20ms FIXED_DT)
+    const input = new InputManager();
+    const engine = createSimEngine();
+    engine.initRun({ seed: 505, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+
+    // Calibrate clean gamepad so we can feed deterministic button presses through InputManager
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller' })]);
+    input.calibrateGamepadNeutral();
+
+    // Test tapping Jump & Interact on a non-sim 120 Hz render frame (Frame 1) and releasing on Frame 2
+    let accumulatorSec = 0;
+    const executedInputs: InputFrame[] = [];
+    let jumpEvents = 0;
+
+    // Frame 1 (t=8.33ms, acc < 0.02): press Jump (A) + Interact (X)
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', pressedButtons: [0, 2] }),
+    ]);
+    let frame = input.pollFrame(dt120, 'playing');
+    expect(frame.jumpPressed).toBe(true);
+    expect(frame.interactPressed).toBe(true);
+    let accRes = stepFixedSimAccumulator(
+      accumulatorSec,
+      dt120,
+      'playing',
+      frame,
+      (stepInp) => {
+        executedInputs.push(stepInp);
+        const evs = engine.step(stepInp);
+        jumpEvents += evs.filter((e) => e.type === 'player_jump').length;
+      },
+      () => input.consumeSimEdges(),
+    );
+    accumulatorSec = accRes.accumulatorSec;
+    expect(accRes.substeps).toBe(0); // Sim did not run yet!
+
+    // Frame 2 (t=16.67ms, acc < 0.02): buttons released, but edges MUST remain latched while axes stay fresh!
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0, -1, 0, 0] }),
+    ]);
+    frame = input.pollFrame(dt120, 'playing');
+    expect(frame.moveZ).toBeCloseTo(1, 3); // continuous axis fresh
+    expect(frame.jump).toBe(false); // held flag fresh
+    expect(frame.jumpPressed).toBe(true); // latched!
+    expect(frame.interactPressed).toBe(true); // latched!
+    accRes = stepFixedSimAccumulator(
+      accumulatorSec,
+      dt120,
+      'playing',
+      frame,
+      (stepInp) => {
+        executedInputs.push(stepInp);
+        const evs = engine.step(stepInp);
+        jumpEvents += evs.filter((e) => e.type === 'player_jump').length;
+      },
+      () => input.consumeSimEdges(),
+    );
+    accumulatorSec = accRes.accumulatorSec;
+    expect(accRes.substeps).toBe(0);
+
+    // Frame 3 (t=25ms, acc >= 0.02): sim tick runs -> consumes latched edges EXACTLY ONCE!
+    frame = input.pollFrame(dt120, 'playing');
+    expect(frame.jumpPressed).toBe(true);
+    expect(frame.interactPressed).toBe(true);
+    accRes = stepFixedSimAccumulator(
+      accumulatorSec,
+      dt120,
+      'playing',
+      frame,
+      (stepInp) => {
+        executedInputs.push(stepInp);
+        const evs = engine.step(stepInp);
+        jumpEvents += evs.filter((e) => e.type === 'player_jump').length;
+      },
+      () => input.consumeSimEdges(),
+    );
+    accumulatorSec = accRes.accumulatorSec;
+    expect(accRes.substeps).toBe(1);
+
+    // Frames 4-6: edges MUST stay cleared (zero double-fires!)
+    for (let f = 0; f < 3; f++) {
+      frame = input.pollFrame(dt120, 'playing');
+      expect(frame.jumpPressed).toBe(false);
+      expect(frame.interactPressed).toBe(false);
+      accRes = stepFixedSimAccumulator(
+        accumulatorSec,
+        dt120,
+        'playing',
+        frame,
+        (stepInp) => {
+          executedInputs.push(stepInp);
+          const evs = engine.step(stepInp);
+          jumpEvents += evs.filter((e) => e.type === 'player_jump').length;
+        },
+        () => input.consumeSimEdges(),
+      );
+      accumulatorSec = accRes.accumulatorSec;
+    }
+
+    expect(executedInputs.filter((f) => f.jumpPressed)).toHaveLength(1);
+    expect(executedInputs.filter((f) => f.interactPressed)).toHaveLength(1);
+    expect(jumpEvents).toBe(1);
+
+    // Multi-substep 30 Hz frame (acc >= 2 * FIXED_DT): single press fires ONLY on substeps === 0
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', pressedButtons: [0] }),
+    ]);
+    const multiFrame = input.pollFrame(FIXED_DT * 2.1, 'playing');
+    const multiSteps: InputFrame[] = [];
+    const multiRes = stepFixedSimAccumulator(
+      0,
+      FIXED_DT * 2.1,
+      'playing',
+      multiFrame,
+      (stepInp) => multiSteps.push(stepInp),
+      () => input.consumeSimEdges(),
+    );
+    expect(multiRes.substeps).toBe(2);
+    expect(multiSteps[0]?.jumpPressed).toBe(true);
+    expect(multiSteps[1]?.jumpPressed).toBe(false);
+
+    // Verify 90 FPS cap persists cleanly through SaveManager sanitization
+    expect(sanitizeRenderSettings({ fpsCap: 90 }).fpsCap).toBe(90);
+
+    // Also verify KeyboardMouseDriver + TouchOverlay preserve latched sim edges across clearSimEdges=false polls
+    const kbm = input.getKeyboardMouseDriver();
+    kbm.poll(dt120, 'playing', false); // sync phase='playing'
+    const kbmInternals = kbm as unknown as {
+      handleKeyDown: (ev: Partial<KeyboardEvent>) => void;
+      handleKeyUp: (ev: Partial<KeyboardEvent>) => void;
+    };
+    kbmInternals.handleKeyDown({ code: 'Space', repeat: false, target: null, preventDefault: () => {} });
+    kbmInternals.handleKeyDown({ code: 'KeyE', repeat: false, target: null, preventDefault: () => {} });
+    kbmInternals.handleKeyUp({ code: 'Space' });
+    kbmInternals.handleKeyUp({ code: 'KeyE' });
+    // Two non-sim render polls (clearSimEdges=false) keep edges latched while held state is already false
+    const k1 = kbm.poll(dt120, 'playing', false);
+    const k2 = kbm.poll(dt120, 'playing', false);
+    expect(k1.jump).toBe(false);
+    expect(k1.jumpPressed).toBe(true);
+    expect(k1.interactPressed).toBe(true);
+    expect(k2.jumpPressed).toBe(true);
+    expect(k2.interactPressed).toBe(true);
+    // Consuming on sim step clears edges cleanly
+    kbm.consumeSimEdges();
+    const k3 = kbm.poll(dt120, 'playing', false);
+    expect(k3.jumpPressed).toBe(false);
+    expect(k3.interactPressed).toBe(false);
   });
 });
 

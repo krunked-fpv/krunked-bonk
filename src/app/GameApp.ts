@@ -4,7 +4,7 @@
  * Coordinates:
  * - Decoupled 50 Hz fixed-timestep simulation accumulator (`FIXED_DT = 0.02`,
  *   `MAX_ALLOWED_TIMESTEP = 0.20`, `MAX_SUBSTEPS_PER_FRAME = 10`)
- * - Configurable render pacing (`fpsCap: 30 | 60 | 120 | 0`) & `classic50HzSnap`
+ * - Configurable render pacing (`fpsCap: 30 | 60 | 90 | 120 | 0`) & `classic50HzSnap`
  * - `SimEngine`, `ThreeRenderer`, `AudioEngine`, `InputManager`, `UiController`,
  *   `SaveManager`, and `CustomAssetPack` / `AssetRegistry` live switching
  * - Live 3D orbiting MK-Toon Forest scenic backdrop behind Title & Menus
@@ -65,6 +65,60 @@ function clearEdgeTriggers(frame: InputFrame): InputFrame {
     skipPressed: false,
     activeSkillPressed: false,
   };
+}
+
+/**
+ * Pure 50 Hz fixed-timestep accumulator driver used by `GameApp.frameLoop`.
+ * Consumes latched edge-triggered inputs ONLY when a simulation step actually executes,
+ * firing edges exactly once on `substeps === 0` (zero drops at 60/90/120+ Hz, zero double-fires).
+ */
+export function stepFixedSimAccumulator(
+  accumulatorSec: number,
+  clampedDeltaSec: number,
+  phase: GamePhase,
+  inputFrame: InputFrame,
+  onSimStep: (stepInput: InputFrame) => void,
+  onConsumeSimEdges: () => void,
+): { accumulatorSec: number; substeps: number } {
+  let acc = accumulatorSec + clampedDeltaSec;
+  let substeps = 0;
+
+  const isPauseToggleable = phase === 'playing' || phase === 'paused';
+  const isDraftPhase =
+    phase === 'level_up' ||
+    phase === 'chest_open' ||
+    phase === 'merchant' ||
+    phase === 'microwave';
+  const hasImmediateControlEdge =
+    (isPauseToggleable && inputFrame.pausePressed) ||
+    (isDraftPhase &&
+      (inputFrame.draftChoiceIndex !== null ||
+        inputFrame.rerollPressed ||
+        inputFrame.banishPressed ||
+        inputFrame.skipPressed));
+
+  if (acc < FIXED_DT && hasImmediateControlEdge) {
+    onConsumeSimEdges();
+    onSimStep(inputFrame);
+    return { accumulatorSec: acc, substeps: 0 };
+  }
+
+  while (acc >= FIXED_DT && substeps < MAX_SUBSTEPS_PER_FRAME) {
+    const stepInput = substeps === 0 ? inputFrame : clearEdgeTriggers(inputFrame);
+    if (substeps === 0) {
+      onConsumeSimEdges();
+    }
+    onSimStep(stepInput);
+    acc -= FIXED_DT;
+    substeps += 1;
+  }
+
+  if (substeps === MAX_SUBSTEPS_PER_FRAME && acc > FIXED_DT) {
+    // Prevent spiral-of-death lag carry-over after tab switch
+    acc = 0;
+  }
+
+  return { accumulatorSec: acc, substeps };
 }
 
 export class GameApp {
@@ -349,6 +403,9 @@ export class GameApp {
           ...createEmptyInputFrame(baseLook.yaw, baseLook.pitch),
           ...inputPatch,
         };
+        if (inputPatch?.lookYaw !== undefined || inputPatch?.lookPitch !== undefined) {
+          this.input.setLookAngles(frame.lookYaw, frame.lookPitch);
+        }
         for (let i = 0; i < n; i++) {
           const stepInput = i === 0 ? frame : clearEdgeTriggers(frame);
           const evs = this.sim.step(stepInput);
@@ -463,33 +520,26 @@ export class GameApp {
     }
 
     // 3. Fixed 50 Hz simulation accumulator (max 10 substeps/frame)
-    this.accumulatorSec += clampedDeltaSec;
+    // Edge-triggered inputs stay latched across render frames and are consumed ONLY when sim.step() runs.
     const simStartMs = performance.now();
-    let substeps = 0;
-
-    // Also allow pause/draft edge inputs to register immediately on first tick
-    if (this.accumulatorSec < FIXED_DT && (inputFrame.pausePressed || inputFrame.draftChoiceIndex !== null)) {
-      const evs = this.sim.step(inputFrame);
-      if (evs.length > 0) {
-        this.dispatchSimEvents(evs);
-        this.syncInputAndAudioForPhase();
-      }
-    } else {
-      while (this.accumulatorSec >= FIXED_DT && substeps < MAX_SUBSTEPS_PER_FRAME) {
-        const stepInput = substeps === 0 ? inputFrame : clearEdgeTriggers(inputFrame);
+    const accResult = stepFixedSimAccumulator(
+      this.accumulatorSec,
+      clampedDeltaSec,
+      currentPhase,
+      inputFrame,
+      (stepInput) => {
         const evs = this.sim.step(stepInput);
         if (evs.length > 0) {
           this.dispatchSimEvents(evs);
           this.syncInputAndAudioForPhase();
         }
-        this.accumulatorSec -= FIXED_DT;
-        substeps += 1;
-      }
-      if (substeps === MAX_SUBSTEPS_PER_FRAME && this.accumulatorSec > FIXED_DT) {
-        // Prevent spiral-of-death lag carry-over after tab switch
-        this.accumulatorSec = 0;
-      }
-    }
+      },
+      () => {
+        this.input.consumeSimEdges();
+      },
+    );
+    this.accumulatorSec = accResult.accumulatorSec;
+    const substeps = accResult.substeps;
 
     if (substeps > 0) {
       this.lastSimStepMs = performance.now() - simStartMs;
@@ -499,7 +549,7 @@ export class GameApp {
     const state = this.sim.getState();
     this.syncContinuousAudio(state, clampedDeltaSec);
 
-    // 5. Render pacing according to fpsCap (30 | 60 | 120 | 0 uncapped)
+    // 5. Render pacing according to fpsCap (30 | 60 | 90 | 120 | 0 uncapped)
     const fpsCap = settings.fpsCap;
     if (fpsCap > 0) {
       const minIntervalMs = 1000 / fpsCap - 0.5;
@@ -509,11 +559,19 @@ export class GameApp {
     }
     this.lastRenderMs = nowMs;
 
-    // 6. Render 3D scene with smooth interpAlpha (or 1.0 when Classic 50Hz Snap is enabled)
+    // 6. Render 3D scene with smooth positional interpAlpha (or 1.0 in Classic 50Hz Snap)
+    //    and immediate uninterpolated look yaw/pitch for zero-lag mouse & stick aiming
     const interpAlpha = settings.classic50HzSnap
       ? 1.0
       : Math.max(0, Math.min(1, this.accumulatorSec / FIXED_DT));
     this.lastInterpAlpha = interpAlpha;
+
+    if (state.phase === 'title' || state.phase === 'character_select' || state.phase === 'map_select') {
+      this.renderer.clearLiveLookAngles();
+    } else {
+      const liveLook = this.input.getLookAngles();
+      this.renderer.setLiveLookAngles(liveLook.yaw, liveLook.pitch);
+    }
 
     this.renderer.render(this.sim.getPrevState(), state, interpAlpha);
 
@@ -603,6 +661,8 @@ export class GameApp {
     this.accumulatorSec = 0;
     const st = this.sim.initRun(config);
     this.input.setLookAngles(0, 0);
+    this.input.consumeSimEdges();
+    this.renderer.setLiveLookAngles(0, 0);
     this.renderer.setFullMapOpen(false);
     this.ensureMapVisualsLoaded(st.mapId, st.mapTier, st.seed, true);
     this.syncInputAndAudioForPhase();

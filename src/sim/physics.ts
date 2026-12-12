@@ -106,9 +106,11 @@ export const GLIDE_MAX_FALL_SPEED = 3.6 as const;
 const BASE_RUN_SPEED = 11.0;
 const BASE_JUMP_VY = 12.6;
 const GROUND_FRICTION = 9.0;
+const GROUND_STOP_FRICTION = 18.0;
+const GROUND_STOP_CONTROL_MIN = 7.5;
 const GROUND_ACCEL = 14.0;
 const HOVERBOARD_MOVE_FRICTION = 3.2;
-const HOVERBOARD_COAST_FRICTION = 4.6;
+const HOVERBOARD_COAST_FRICTION = 6.0;
 const HOVERBOARD_CARVE_ACCEL = 11.5;
 const AIR_ACCEL = 8.5;
 const SLIDE_FLAT_FRICTION = 1.15;
@@ -509,6 +511,7 @@ export function verifyPosition(
   player.isSliding = false;
   player.railId = null;
   player.peakFallSpeed = 0;
+  player.launchedByJumpPad = false;
   player.coyoteTimer = 0;
   player.safePos = { x: toPos.x, y: safeSample.height, z: toPos.z };
 
@@ -548,6 +551,7 @@ export function stepPlayerPhysics(
     player.vel.x = 0;
     player.vel.y = 0;
     player.vel.z = 0;
+    player.launchedByJumpPad = false;
     player.movementState = 'Idle';
     telemetry.lastTick = state.tick;
     telemetry.afkStandTicks = 0;
@@ -607,7 +611,7 @@ export function stepPlayerPhysics(
   // Derived movement constants from player stats
   const moveSpeedStat = Math.max(0.25, player.stats.MoveSpeed);
   const runSpeed = BASE_RUN_SPEED * moveSpeedStat;
-  const jumpVy = BASE_JUMP_VY * Math.sqrt(Math.max(0.4, player.stats.JumpHeight));
+  const jumpVy = BASE_JUMP_VY * Math.sqrt(Math.max(0.25, player.stats.JumpHeight));
   const slideSpeedMult = Math.max(0.25, player.stats.SlideSpeedMultiplier);
   const slideAccelMult = Math.max(0.25, player.stats.SlideAcceleration);
   const slideMaxSpeed = runSpeed * SLIDE_DOWNHILL_MAX_MULT * slideSpeedMult;
@@ -1025,10 +1029,13 @@ export function stepPlayerPhysics(
     } else if (characterFlags?.hoverboard) {
       // TonyMcZoom Hoverboard: smooth low-friction carving with momentum-preserving turns
       const speed = Math.hypot(player.vel.x, player.vel.z);
+      const wantsBhopRetention =
+        player.bhopTimer > 0 &&
+        (hasMoveInput || input.jump || input.jumpPressed || player.jumpBufferTimer > 0);
       const baseHoverFriction = hasMoveInput ? HOVERBOARD_MOVE_FRICTION : HOVERBOARD_COAST_FRICTION;
-      const friction = player.bhopTimer > 0 ? baseHoverFriction * 0.45 : baseHoverFriction;
+      const friction = wantsBhopRetention ? baseHoverFriction * 0.45 : baseHoverFriction;
       if (speed > 1e-4) {
-        const control = Math.max(speed, 2.5);
+        const control = Math.max(speed, hasMoveInput ? 2.5 : 4.5);
         const drop = control * friction * dt;
         const scale = Math.max(0, speed - drop) / speed;
         player.vel.x *= scale;
@@ -1060,11 +1067,19 @@ export function stepPlayerPhysics(
         }
       }
     } else {
-      // Standard ground movement with snappy friction & acceleration
+      // Standard ground movement: keep 0.14s bhop momentum retention when chaining a bhop,
+      // while applying crisp stop-friction when deliberately releasing movement keys.
       const speed = Math.hypot(player.vel.x, player.vel.z);
-      const friction = player.bhopTimer > 0 ? GROUND_FRICTION * 0.35 : GROUND_FRICTION;
+      const wantsBhopRetention =
+        player.bhopTimer > 0 &&
+        (hasMoveInput || input.jump || input.jumpPressed || player.jumpBufferTimer > 0);
+      const friction = wantsBhopRetention
+        ? GROUND_FRICTION * 0.35
+        : hasMoveInput
+          ? GROUND_FRICTION
+          : GROUND_STOP_FRICTION;
       if (speed > 1e-4) {
-        const control = Math.max(speed, 4.0);
+        const control = Math.max(speed, hasMoveInput || wantsBhopRetention ? 4.0 : GROUND_STOP_CONTROL_MIN);
         const drop = control * friction * dt;
         const scale = Math.max(0, speed - drop) / speed;
         player.vel.x *= scale;
@@ -1203,6 +1218,7 @@ export function stepPlayerPhysics(
       player.grounded = false;
       player.coyoteTimer = 0;
       player.peakFallSpeed = 0;
+      player.launchedByJumpPad = true;
       player.airJumpsRemaining = extraJumpsMax;
       player.wallClimbsUsed = 0;
       justHitJumpPad = true;
@@ -1270,6 +1286,7 @@ export function stepPlayerPhysics(
       };
       player.grounded = false;
       player.peakFallSpeed = 0;
+      player.launchedByJumpPad = false;
       player.airJumpsRemaining = extraJumpsMax;
       player.wallClimbsUsed = 0;
       player.movementState = 'Grinding';
@@ -1307,6 +1324,7 @@ export function stepPlayerPhysics(
         player.coyoteTimer = COYOTE_TIME_SEC;
         player.airJumpsRemaining = extraJumpsMax;
         player.wallClimbsUsed = 0;
+        player.launchedByJumpPad = false;
         if (postSample.slopeAngleRad < 0.45) {
           player.safePos = { x: player.pos.x, y: postSample.height, z: player.pos.z };
         }
@@ -1338,8 +1356,14 @@ export function stepPlayerPhysics(
           impactSpeed,
         });
 
-        // Fall Damage (100% IMMUNE if crouchSlide is held or already sliding!)
-        const fallImmune = input.crouchSlide || player.isSliding || Boolean(state.invincible);
+        // Fall Damage (100% IMMUNE if crouchSlide is held, already sliding, or launched by a Jump Pad!)
+        const wasLaunchedByJumpPad = Boolean(player.launchedByJumpPad);
+        player.launchedByJumpPad = false;
+        const fallImmune =
+          input.crouchSlide ||
+          player.isSliding ||
+          wasLaunchedByJumpPad ||
+          Boolean(state.invincible);
         if (!fallImmune && impactSpeed > FALL_DAMAGE_SPEED_THRESHOLD) {
           const excess = impactSpeed - FALL_DAMAGE_SPEED_THRESHOLD;
           const rawDmg = excess * 2.5;

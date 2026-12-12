@@ -30,6 +30,17 @@ function computeArmorDR(armor: number): number {
   return Math.min(ARMOR_DR_CAP, a / (a + 1.0));
 }
 
+/**
+ * Converts `EStat.HealthRegen` (stored uniformly in HP/min across tomes & items)
+ * into monotonic HP/sec healing with zero threshold cliffs.
+ */
+export function computeHealthRegenPerSec(healthRegenPerMin: number): number {
+  if (!Number.isFinite(healthRegenPerMin) || healthRegenPerMin <= 0) {
+    return 0;
+  }
+  return healthRegenPerMin / 60;
+}
+
 function distSqXZ(ax: number, az: number, bx: number, bz: number): number {
   const dx = ax - bx;
   const dz = az - bz;
@@ -386,7 +397,7 @@ function stepEnemyDebuffs(
 /**
  * Steps all 52 enemy types, Big Bob Darkness phase & Lamps, Final Boss 11-Pylon phases,
  * debuffs, spatial-grid horde separation, enemy projectiles & hazard pools,
- * `TheFloorIsLava` challenge scorch, and player HP/Shield regen.
+ * and player HP/Shield regen.
  */
 export function stepEnemies(
   state: SimState,
@@ -401,13 +412,12 @@ export function stepEnemies(
 
   const player = state.player;
 
-  // 1. Player invuln, passive HP regen (HP/min normalized cleanly for values >= 10), and Shield regen
+  // 1. Player invuln, monotonic passive HP regen (HP/min -> HP/sec), and Shield regen
   if (player.invulnTimer > 0) {
     player.invulnTimer = Math.max(0, player.invulnTimer - dt);
   }
   if (player.stats.HealthRegen > 0 && player.hp < player.maxHp) {
-    const regenPerSec =
-      player.stats.HealthRegen >= 10 ? player.stats.HealthRegen / 60 : player.stats.HealthRegen;
+    const regenPerSec = computeHealthRegenPerSec(player.stats.HealthRegen);
     player.hp = Math.min(player.maxHp, player.hp + regenPerSec * dt);
   }
   if (player.shieldRegenDelay > 0) {
@@ -417,18 +427,6 @@ export function stepEnemies(
       player.maxShield,
       player.shield + Math.max(0, player.stats.ShieldRegen) * dt,
     );
-  }
-
-  // `TheFloorIsLava` challenge: periodic floor burn if standing grounded & not sliding/grinding!
-  if (
-    state.challengeId === 'TheFloorIsLava' &&
-    player.grounded &&
-    !player.isSliding &&
-    player.railId === null &&
-    state.tick % 45 === 0
-  ) {
-    applyPlayerDamage(state, catalog, 8, null, rng, events, recalcStats);
-    if (player.dead) return;
   }
 
   // 2. Build spatial grid for O(N) separation

@@ -3,8 +3,10 @@ import {
   ALL_ESTATS,
   ARMOR_DR_CAP,
   BHOP_WINDOW_SEC,
+  CHARACTER_IDS,
   COYOTE_TIME_SEC,
   createEmptyInputFrame,
+  DEFAULT_RENDER_SETTINGS,
   EVASION_CAP,
   FALL_DAMAGE_SPEED_THRESHOLD,
   FINAL_BOSS_PYLON_COUNT,
@@ -28,6 +30,7 @@ import {
   type WallHit,
 } from '../src/contracts/index';
 import { GAME_CATALOG, getChallengeById } from '../src/data/index';
+import { computeCameraRig } from '../src/sim/camera';
 import { createSimEngine } from '../src/sim/engine';
 import { computeSimStateHash } from '../src/sim/hash';
 import {
@@ -658,6 +661,217 @@ describe('Kinetic 50 Hz movement physics', () => {
       stepPlayerPhysics(tony, { ...createEmptyInputFrame(), moveZ: 1 }, flatTerrain, [], tonyFlags);
     }
     expect(getHoverboardDistance(tony.player)).toBeGreaterThan(3);
+  });
+
+  it('guarantees zero flat-ground fall damage across ALL 21 characters for normal single and extra jumps while preserving JumpHeight hierarchy', () => {
+    const flatTerrain = createFlatTestTerrain({ arenaRadius: 200 });
+    const engine = createSimEngine();
+    const jumpHeightByChar = new Map<string, number>();
+
+    for (const characterId of CHARACTER_IDS) {
+      const charDef = GAME_CATALOG.characters.find((c) => c.id === characterId)!;
+      const flags = resolveCharacterPhysicsFlags(characterId, charDef.passive.specialFlags, null);
+
+      // 1. Normal single jump on flat ground (no crouch-slide, no glide held)
+      const stSingle = engine.initRun({ seed: 100, characterId, mapId: 'Forest', mapTier: 1 });
+      jumpHeightByChar.set(characterId, stSingle.player.stats.JumpHeight);
+      stSingle.player.pos = { x: 0, y: 0, z: 0 };
+      stSingle.player.vel = { x: 0, y: 0, z: 0 };
+      stSingle.player.grounded = true;
+      const hpSingle0 = stSingle.player.hp;
+      const shSingle0 = stSingle.player.shield;
+      const singleEvents: SimEvent[] = [];
+
+      stSingle.tick += 1;
+      stepPlayerPhysics(
+        stSingle,
+        { ...createEmptyInputFrame(), jumpPressed: true, jump: false },
+        flatTerrain,
+        singleEvents,
+        flags,
+      );
+      expect(stSingle.player.grounded, `${characterId} did not leave ground on single jump`).toBe(false);
+
+      let landedSingle = false;
+      for (let t = 0; t < 250; t++) {
+        stSingle.tick += 1;
+        stepPlayerPhysics(stSingle, createEmptyInputFrame(), flatTerrain, singleEvents, flags);
+        if (stSingle.player.grounded) {
+          landedSingle = true;
+          break;
+        }
+      }
+      expect(landedSingle, `${characterId} did not land from single jump`).toBe(true);
+      expect(stSingle.player.hp, `${characterId} took HP fall damage on single flat jump`).toBe(hpSingle0);
+      expect(stSingle.player.shield, `${characterId} took shield fall damage on single flat jump`).toBe(shSingle0);
+      expect(singleEvents.filter((e) => e.type === 'player_fall_damage')).toHaveLength(0);
+
+      // 2. Single jump + extra aerial jump at apex on flat ground (no crouch-slide, no glide)
+      const stDouble = engine.initRun({ seed: 101, characterId, mapId: 'Forest', mapTier: 1 });
+      stDouble.player.pos = { x: 0, y: 0, z: 0 };
+      stDouble.player.vel = { x: 0, y: 0, z: 0 };
+      stDouble.player.grounded = true;
+      stDouble.player.stats.ExtraJumps = Math.max(1, stDouble.player.stats.ExtraJumps);
+      stDouble.player.airJumpsRemaining = Math.max(1, Math.floor(stDouble.player.stats.ExtraJumps));
+      const hpDouble0 = stDouble.player.hp;
+      const shDouble0 = stDouble.player.shield;
+      const doubleEvents: SimEvent[] = [];
+
+      stDouble.tick += 1;
+      stepPlayerPhysics(
+        stDouble,
+        { ...createEmptyInputFrame(), jumpPressed: true, jump: false },
+        flatTerrain,
+        doubleEvents,
+        flags,
+      );
+
+      let usedExtraJump = false;
+      let landedDouble = false;
+      for (let t = 0; t < 350; t++) {
+        stDouble.tick += 1;
+        const triggerAirJump = !usedExtraJump && !stDouble.player.grounded && stDouble.player.vel.y <= 0;
+        if (triggerAirJump) usedExtraJump = true;
+        stepPlayerPhysics(
+          stDouble,
+          { ...createEmptyInputFrame(), jumpPressed: triggerAirJump, jump: false },
+          flatTerrain,
+          doubleEvents,
+          flags,
+        );
+        if (usedExtraJump && stDouble.player.grounded) {
+          landedDouble = true;
+          break;
+        }
+      }
+      expect(usedExtraJump, `${characterId} did not execute extra jump`).toBe(true);
+      expect(landedDouble, `${characterId} did not land from extra jump`).toBe(true);
+      expect(stDouble.player.hp, `${characterId} took HP fall damage on extra flat jump`).toBe(hpDouble0);
+      expect(stDouble.player.shield, `${characterId} took shield fall damage on extra flat jump`).toBe(shDouble0);
+      expect(doubleEvents.filter((e) => e.type === 'player_fall_damage')).toHaveLength(0);
+    }
+
+    // Verify authentic relative jump-height hierarchy across tiers is preserved
+    expect(jumpHeightByChar.get('SirOofie')!).toBeLessThan(jumpHeightByChar.get('Ogre')!);
+    expect(jumpHeightByChar.get('Ogre')!).toBeLessThan(jumpHeightByChar.get('Fox')!);
+    expect(jumpHeightByChar.get('Fox')!).toBeLessThan(jumpHeightByChar.get('Calcium')!);
+    expect(jumpHeightByChar.get('Calcium')!).toBeLessThan(jumpHeightByChar.get('Birdo')!);
+    expect(jumpHeightByChar.get('Birdo')!).toBeLessThan(jumpHeightByChar.get('Robinette')!);
+    expect(jumpHeightByChar.get('Robinette')!).toBeCloseTo(jumpHeightByChar.get('Noelle')!, 5);
+    expect(jumpHeightByChar.get('Noelle')!).toBeCloseTo(jumpHeightByChar.get('TonyMcZoom')!, 5);
+  });
+
+  it('grants full Jump Pad arc fall immunity without crouch-sliding and applies crisp non-bhop ground stop friction', () => {
+    const flatTerrain = createFlatTestTerrain({ arenaRadius: 200 });
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 202, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    state.jumpPads = [
+      { id: 301, pos: { x: 0, y: 0, z: 0 }, radius: 3.0, launchVy: JUMP_PAD_VY },
+    ];
+    state.player.pos = { x: 0, y: 0, z: 0 };
+    state.player.vel = { x: 0, y: 0, z: 0 };
+    state.player.grounded = true;
+
+    const hpBefore = state.player.hp;
+    const events: SimEvent[] = [];
+
+    // 1. Launch off Jump Pad (vy = 24.0 m/s) and fall back to flat ground WITHOUT crouch-sliding
+    state.tick += 1;
+    stepPlayerPhysics(state, createEmptyInputFrame(), flatTerrain, events);
+    expect(state.player.vel.y).toBeCloseTo(JUMP_PAD_VY, 4);
+    expect(state.player.launchedByJumpPad).toBe(true);
+
+    // Move slightly off pad horizontally while airborne so we land cleanly on flat ground
+    state.player.pos.x = 12;
+    let landedImpact = 0;
+    for (let t = 0; t < 200; t++) {
+      state.tick += 1;
+      const prevLen = events.length;
+      stepPlayerPhysics(state, createEmptyInputFrame(), flatTerrain, events);
+      for (let i = prevLen; i < events.length; i++) {
+        const ev = events[i]!;
+        if (ev.type === 'player_land') landedImpact = ev.impactSpeed;
+      }
+      if (state.player.grounded) break;
+    }
+
+    expect(state.player.grounded).toBe(true);
+    expect(landedImpact).toBeGreaterThan(FALL_DAMAGE_SPEED_THRESHOLD);
+    expect(state.player.hp).toBe(hpBefore); // 0 fall damage from Jump Pad arc!
+    expect(state.player.launchedByJumpPad).toBe(false); // Flag cleared on landing
+    expect(events.filter((e) => e.type === 'player_fall_damage')).toHaveLength(0);
+
+    // 2. Subsequent normal high fall (NOT from a Jump Pad) still takes normal fall damage
+    state.player.pos = { x: 12, y: 0.4, z: 0 };
+    state.player.vel = { x: 0, y: -(FALL_DAMAGE_SPEED_THRESHOLD + 8), z: 0 };
+    state.player.peakFallSpeed = FALL_DAMAGE_SPEED_THRESHOLD + 8;
+    state.player.grounded = false;
+    state.tick += 1;
+    stepPlayerPhysics(state, createEmptyInputFrame(), flatTerrain, events);
+    expect(state.player.hp).toBeLessThan(hpBefore);
+    expect(events.filter((e) => e.type === 'player_fall_damage')).toHaveLength(1);
+
+    // 3. Deliberate ground stop (releasing WASD right after landing without buffering jump) stops crisply <= 5 ticks (0.10s)
+    state.player.pos = { x: 30, y: 0, z: 0 };
+    state.player.vel = { x: 0, y: 0, z: -11.0 };
+    state.player.grounded = true;
+    state.player.bhopTimer = BHOP_WINDOW_SEC; // Just landed, but NOT chaining a bhop!
+    state.player.jumpBufferTimer = 0;
+
+    for (let t = 0; t < 5; t++) {
+      state.tick += 1;
+      stepPlayerPhysics(state, createEmptyInputFrame(), flatTerrain, events);
+    }
+    expect(Math.hypot(state.player.vel.x, state.player.vel.z)).toBeLessThan(0.1);
+  });
+
+  it('computes pure camera rig with immediate liveYaw/livePitch, 12-step terrain pull-in, boss pullback, and darkness FOV squeeze', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 303, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    const prevPlayer = structuredClone(state.player);
+    const currPlayer = structuredClone(state.player);
+    prevPlayer.pos = { x: 0, y: 0, z: 0 };
+    currPlayer.pos = { x: 10, y: 0, z: 0 };
+    prevPlayer.yaw = 0;
+    currPlayer.yaw = 0.2;
+
+    // Immediate liveYaw/livePitch overrides sim yaw without 20ms interpolation lag while position interpolates smoothly
+    const rig = computeCameraRig(prevPlayer, currPlayer, 0.5, DEFAULT_RENDER_SETTINGS, null, 0, 0, {
+      liveYaw: 1.2,
+      livePitch: -0.3,
+    });
+    expect(rig.forward.x).toBeCloseTo(-Math.sin(1.2) * Math.cos(-0.3), 5);
+    expect(rig.forward.y).toBeCloseTo(Math.sin(-0.3), 5);
+    // Look target uses smoothly interpolated position x = 5.0
+    expect(rig.lookTarget.x).toBeCloseTo(5.0 + rig.forward.x * 4.0, 4);
+
+    // Terrain raymarch pulls camera in and never clips below terrain wall
+    const cliffBehindTerrain = createFlatTestTerrain({
+      heightFn: (_x, z) => (z > 4 ? 12 : 0),
+    });
+    const cliffRig = computeCameraRig(
+      currPlayer,
+      currPlayer,
+      1.0,
+      DEFAULT_RENDER_SETTINGS,
+      cliffBehindTerrain,
+      0,
+      0,
+      { liveYaw: 0, livePitch: 0 },
+    );
+    expect(cliffRig.actualDistance).toBeLessThan(DEFAULT_RENDER_SETTINGS.cameraDistance);
+    expect(cliffRig.position.y).toBeGreaterThanOrEqual(
+      cliffBehindTerrain.sample(cliffRig.position.x, cliffRig.position.z).height + 0.65 - 1e-4,
+    );
+
+    // Darkness FOV squeeze + Boss pull-back
+    const normalRig = computeCameraRig(currPlayer, currPlayer, 1.0, DEFAULT_RENDER_SETTINGS, null, 0, 0);
+    const bossDarkRig = computeCameraRig(currPlayer, currPlayer, 1.0, DEFAULT_RENDER_SETTINGS, null, 0, 0, {
+      darknessActive: true,
+      bossArenaActive: true,
+    });
+    expect(bossDarkRig.fovDeg).toBeLessThan(normalRig.fovDeg);
+    expect(bossDarkRig.actualDistance).toBeGreaterThan(normalRig.actualDistance);
   });
 });
 

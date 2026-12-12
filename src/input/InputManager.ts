@@ -50,6 +50,7 @@ export class InputManager implements IInputManager {
   public constructor() {
     this.kbMouse.setOnActivity(() => {
       this.touchOverlay.hideOnNonTouchInput();
+      this.gamepad.captureRestingAnchor();
       this.setActiveDevice('keyboard_mouse');
     });
 
@@ -60,6 +61,7 @@ export class InputManager implements IInputManager {
 
     this.touchOverlay.setOnTouchActivated((nowMs) => {
       this.kbMouse.notifyRealTouchTimestamp(nowMs);
+      this.gamepad.captureRestingAnchor();
       this.setActiveDevice('touch');
     });
   }
@@ -88,29 +90,36 @@ export class InputManager implements IInputManager {
 
     this.touchOverlay.setPhase(phase);
 
-    const kb = this.kbMouse.poll(dtSec, phase);
-    const gp = this.gamepad.poll(dtSec, phase);
-    const touch = this.touchOverlay.pollTouchInput();
+    // Poll drivers with clearSimEdges = false so sim-consumed edge triggers stay latched
+    // across high-refresh render frames (60/90/120+ Hz) until consumeSimEdges() runs on sim.step().
+    const kb = this.kbMouse.poll(dtSec, phase, false);
+    const gp = this.gamepad.poll(dtSec, phase, false);
+    const touch = this.touchOverlay.pollTouchInput(false);
 
-    if (gp.hasActivity) {
+    if (kb.hasActivity && !gp.hasActivity) {
+      this.touchOverlay.hideOnNonTouchInput();
+      this.gamepad.captureRestingAnchor();
+      this.setActiveDevice('keyboard_mouse');
+    } else if (gp.hasActivity) {
       this.touchOverlay.hideOnNonTouchInput();
       this.setActiveDevice('gamepad');
-    } else if (kb.hasActivity) {
-      this.touchOverlay.hideOnNonTouchInput();
-      this.setActiveDevice('keyboard_mouse');
     }
+
+    const useGamepadAxes = this.activeDevice === 'gamepad' || gp.hasActivity;
 
     if (kb.uiActions.length > 0) {
       this.pendingUiActions.push(...kb.uiActions);
     }
-    if (gp.uiActions.length > 0) {
+    if (useGamepadAxes && gp.uiActions.length > 0) {
       this.pendingUiActions.push(...gp.uiActions);
     }
 
     if (phase === 'playing') {
-      this.lookYaw = wrapAngleRad(this.lookYaw + kb.lookDeltaYaw + gp.lookDeltaYaw + touch.lookDeltaYaw);
+      const gpYaw = useGamepadAxes ? gp.lookDeltaYaw : 0;
+      const gpPitch = useGamepadAxes ? gp.lookDeltaPitch : 0;
+      this.lookYaw = wrapAngleRad(this.lookYaw + kb.lookDeltaYaw + gpYaw + touch.lookDeltaYaw);
       this.lookPitch = clamp(
-        this.lookPitch + kb.lookDeltaPitch + gp.lookDeltaPitch + touch.lookDeltaPitch,
+        this.lookPitch + kb.lookDeltaPitch + gpPitch + touch.lookDeltaPitch,
         -PITCH_LIMIT,
         PITCH_LIMIT,
       );
@@ -119,8 +128,8 @@ export class InputManager implements IInputManager {
     const frame = createEmptyInputFrame(this.lookYaw, this.lookPitch);
 
     if (phase === 'playing') {
-      let moveX = kb.moveX + gp.moveX + touch.moveX;
-      let moveZ = kb.moveZ + gp.moveZ + touch.moveZ;
+      let moveX = kb.moveX + (useGamepadAxes ? gp.moveX : 0) + touch.moveX;
+      let moveZ = kb.moveZ + (useGamepadAxes ? gp.moveZ : 0) + touch.moveZ;
       const mag = Math.hypot(moveX, moveZ);
       if (mag > 1) {
         moveX /= mag;
@@ -138,7 +147,7 @@ export class InputManager implements IInputManager {
         kb.cameraTogglePressed || gp.cameraTogglePressed || touch.cameraTogglePressed;
       frame.pausePressed = kb.pausePressed || gp.pausePressed || touch.pausePressed;
       frame.mapTogglePressed = kb.mapTogglePressed || gp.mapTogglePressed || touch.mapTogglePressed;
-      frame.activeSkillPressed = kb.activeSkillPressed || gp.activeSkillPressed;
+      frame.activeSkillPressed = kb.activeSkillPressed;
     } else {
       frame.pausePressed = kb.pausePressed || gp.pausePressed || touch.pausePressed;
     }
@@ -149,6 +158,12 @@ export class InputManager implements IInputManager {
     frame.skipPressed = kb.skipPressed || gp.skipPressed;
 
     return frame;
+  }
+
+  public consumeSimEdges(): void {
+    this.kbMouse.consumeSimEdges();
+    this.gamepad.consumeSimEdges();
+    this.touchOverlay.consumeSimEdges();
   }
 
   public consumeUiActions(): UiNavAction[] {
@@ -169,9 +184,10 @@ export class InputManager implements IInputManager {
   public setSimulatedTouch(active: boolean): void {
     this.touchOverlay.setSimulatedTouch(active);
     if (active) {
+      this.gamepad.captureRestingAnchor();
       this.setActiveDevice('touch');
     } else if (this.activeDevice === 'touch') {
-      this.setActiveDevice(this.gamepad.isConnected() ? 'gamepad' : 'keyboard_mouse');
+      this.setActiveDevice('keyboard_mouse');
     }
   }
 
