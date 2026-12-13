@@ -10,6 +10,7 @@ import {
   type Vec3,
   type WeaponDef,
 } from '../contracts/index';
+import { getEnemyById } from '../data/enemies';
 import { applyDamageToEnemy, applyDebuffToEnemy } from './damage';
 import { dispatchItemTrigger } from './items';
 import { onEnemyKilledPassive } from './passives';
@@ -223,7 +224,7 @@ export function handleEnemyDeath(
     }
   }
 
-  // BoomerSpider explodes in an enemy Fire hazard nova on death!
+  // BoomerSpider explodes in a telegraphed enemy Fire hazard nova on death!
   if (enemy.enemyId === 'BoomerSpider') {
     state.areaEffects.push({
       id: state.nextEntityId++,
@@ -231,13 +232,13 @@ export function handleEnemyDeath(
       weaponId: 'EnemyBoomerBlast',
       ownerIsPlayer: false,
       pos: { x: enemy.pos.x, y: enemy.pos.y + 0.5, z: enemy.pos.z },
-      radius: 4.0,
+      radius: 3.8,
       height: 2.2,
       lifeSec: 0,
-      maxLifeSec: 0.45,
-      tickTimer: 0.15,
+      maxLifeSec: 0.65,
+      tickTimer: 0.45,
       tickIntervalSec: 1.0,
-      damage: enemy.damage * 1.25,
+      damage: enemy.damage * 0.95,
       element: 'Fire',
       procCoefficient: 0,
     });
@@ -260,7 +261,7 @@ export function handleEnemyDeath(
   spawnLootPickup(state, xpKind, enemy.pos, xpVal, rng);
 
   const goldVal = (def?.goldValue ?? 2) * mult;
-  if (goldVal > 0 && (enemy.isElite || enemy.isBoss || enemy.role === 'miniboss' || rng() < 0.45)) {
+  if (goldVal > 0 && (enemy.isElite || enemy.isBoss || enemy.role === 'miniboss' || rng() < 0.3)) {
     spawnLootPickup(state, 'gold', enemy.pos, goldVal, rng);
   }
 
@@ -431,8 +432,18 @@ function applyKnockback(
   const dx = enemy.pos.x - fromPos.x;
   const dz = enemy.pos.z - fromPos.z;
   const len = Math.hypot(dx, dz) || 1;
-  const resistance = enemy.isBoss ? 0.15 : enemy.role === 'miniboss' ? 0.35 : 1.0;
-  const impulse = knockback * 4.2 * Math.max(0.25, playerKnockbackStat) * resistance;
+  let resistance: number;
+  if (enemy.isBoss) {
+    resistance = 0.12;
+  } else if (enemy.role === 'miniboss') {
+    resistance = 0.3;
+  } else if (enemy.isElite) {
+    resistance = 0.55;
+  } else {
+    const ccRes = getEnemyById(enemy.enemyId)?.ccResistance ?? 0;
+    resistance = ccRes > 0.05 ? Math.max(0.35, 1 - ccRes) : 1.0;
+  }
+  const impulse = knockback * 5.0 * Math.max(0.25, playerKnockbackStat) * resistance;
   enemy.vel.x += (dx / len) * impulse;
   enemy.vel.z += (dz / len) * impulse;
 }

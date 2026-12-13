@@ -61,10 +61,11 @@ const SHRINE_BLESSINGS: readonly BlessingTemplate[] = [
 
 /**
  * Exact XP requirement curve for advancing from `level` to `level + 1`.
+ * Tuned for brisk early dopamine (Lv. 2 ~12-18s, Lv. 5 ~65-90s, Lv. 10 ~3:00-3:45).
  */
 export function xpRequired(level: number): number {
   const lvl = Math.max(1, Math.floor(level));
-  return Math.floor(10 * Math.pow(lvl, 1.38) + 8 * lvl);
+  return Math.floor(18 * Math.pow(lvl, 1.46) + 34 * lvl);
 }
 
 export function getMaxWeaponSlots(

@@ -190,7 +190,7 @@ export function applyPlayerDamage(
     player.hp = Math.max(0, player.hp - remaining);
   }
 
-  player.invulnTimer = Math.max(player.invulnTimer, 0.35);
+  player.invulnTimer = Math.max(player.invulnTimer, 0.5);
 
   events.push({
     type: 'player_hurt',

@@ -108,7 +108,7 @@ export function createBaseStatBlock(): StatBlock {
     WallClimbLimit: 1,
 
     // Economy, Utility & Meta (6)
-    PickupRange: 4.0,
+    PickupRange: 5.5,
     XpMultiplier: 1,
     GoldMultiplier: 1,
     SilverMultiplier: 1,

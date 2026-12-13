@@ -1404,3 +1404,187 @@ describe('Sprint 5 Fix Wave Regressions (tunneling, rail clearance, kinetic fall
     expect(insideShell(flushRig.position, wall)).toBe(false);
   });
 });
+
+// ============================================================================
+// SPRINT 6A REGRESSIONS — PACING, SPAWN TEMPO, STRAGGLER RECYCLING & MAGNETISM
+// ============================================================================
+
+describe('Sprint 6A Pacing, Spawn Tempo & Straggler Recycling', () => {
+  it('recycles distant non-boss stragglers forward during high-speed slides while leaving bosses untouched', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 61001, characterId: 'Calcium', mapId: 'Desert', mapTier: 1 });
+
+    // Place 5 trash stragglers far behind the player (>85m) plus a stage boss at 95m
+    const stragglerOldIds: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const id = engine.spawnEnemy('Mummy', {
+        x: state.player.pos.x + 88 + i * 3,
+        y: state.player.pos.y,
+        z: state.player.pos.z + 20,
+      });
+      stragglerOldIds.push(id);
+    }
+    const bossId = engine.spawnEnemy(
+      'Pharaoh1',
+      {
+        x: state.player.pos.x + 95,
+        y: state.player.pos.y,
+        z: state.player.pos.z - 15,
+      },
+      'stage_boss',
+    );
+
+    // Simulate a fast downhill slide away from the stragglers across the 5 Hz recycle sweep
+    state.player.vel.x = -22;
+    state.player.vel.z = 0;
+    for (let t = 0; t < 12; t++) {
+      const inp = createEmptyInputFrame(Math.PI * 0.5, 0);
+      inp.moveZ = 1;
+      inp.crouchSlide = true;
+      engine.step(inp);
+    }
+
+    const post = engine.getState();
+    const mummies = post.enemies.filter((e) => e.enemyId === 'Mummy' && e.hp > 0);
+    expect(mummies.length).toBeGreaterThanOrEqual(5);
+
+    // All previously stranded mummies must have been recycled with fresh IDs into the active combat perimeter
+    for (const oldId of stragglerOldIds) {
+      expect(post.enemies.some((e) => e.id === oldId)).toBe(false);
+    }
+    for (const m of mummies) {
+      const d = Math.hypot(m.pos.x - post.player.pos.x, m.pos.z - post.player.pos.z);
+      expect(d).toBeGreaterThanOrEqual(14.0);
+      expect(d).toBeLessThan(75.0);
+    }
+
+    // Stage boss must remain intact (same ID, never warped by straggler recycling)
+    const boss = post.enemies.find((e) => e.id === bossId);
+    expect(boss).toBeDefined();
+    expect(Math.hypot(boss!.pos.x - post.player.pos.x, boss!.pos.z - post.player.pos.z)).toBeGreaterThan(75);
+  });
+
+  it('spawns an immediate fair starter pack with zero face-spawns even near arena edges', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 61002, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    const arenaR = engine.getTerrainSampler().arenaRadius;
+
+    // Teleport player right near the circular arena wall to verify edge-clamping never collapses spawns onto player
+    engine.teleportPlayer({ x: arenaR - 8, y: 0, z: 0 });
+
+    let starterSpawns = 0;
+    let minSpawnDist = Infinity;
+    for (let t = 0; t < 150; t++) {
+      const evs = engine.step(createEmptyInputFrame(0, 0));
+      const cur = engine.getState();
+      for (const ev of evs) {
+        if (ev.type === 'enemy_spawn') {
+          starterSpawns += 1;
+          const d = Math.hypot(ev.pos.x - cur.player.pos.x, ev.pos.z - cur.player.pos.z);
+          if (d < minSpawnDist) minSpawnDist = d;
+        }
+      }
+      if (t === 20) {
+        // Starter engagement pack must already be live by 0.4s (zero dead air)
+        expect(starterSpawns).toBeGreaterThanOrEqual(5);
+      }
+    }
+
+    expect(starterSpawns).toBeGreaterThanOrEqual(7);
+    expect(minSpawnDist).toBeGreaterThanOrEqual(14.0);
+  });
+
+  it('delivers snappy early combat pacing (1st kill <= 5s, Lv.2 <= 22s, sightline interactables <= 32m)', () => {
+    const engine = createSimEngine();
+    const init = engine.initRun({ seed: 61003, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+
+    // Starter sightline objectives (Pot, ChargeShrine, Chest) must sit within readable range on frame 0
+    const distToNearest = (kind: string): number => {
+      let best = Infinity;
+      for (const it of init.interactables) {
+        if (it.kind !== kind) continue;
+        const d = Math.hypot(it.pos.x - init.player.pos.x, it.pos.z - init.player.pos.z);
+        if (d < best) best = d;
+      }
+      return best;
+    };
+    expect(distToNearest('Pot')).toBeLessThanOrEqual(26);
+    expect(distToNearest('ChargeShrine')).toBeLessThanOrEqual(30);
+    expect(distToNearest('Chest')).toBeLessThanOrEqual(32);
+
+    let firstKillSec: number | null = null;
+    let lv2Sec: number | null = null;
+
+    // Real non-god-mode opening loop (30s): actively collect nearby XP and engage enemies
+    for (let step = 0; step < 1500; step++) {
+      while (engine.getState().pendingOffer !== null) {
+        engine.applyDraftChoice(0);
+      }
+      const st = engine.getState();
+      if (st.player.dead) break;
+
+      const p = st.player;
+      let tx = p.pos.x;
+      let tz = p.pos.z - 10;
+      const nearPk = st.pickups.find(
+        (pk) => Math.hypot(pk.pos.x - p.pos.x, pk.pos.z - p.pos.z) < 20,
+      );
+      const nearEnemy = st.enemies.find((e) => e.hp > 0);
+      if (nearPk) {
+        tx = nearPk.pos.x;
+        tz = nearPk.pos.z;
+      } else if (nearEnemy) {
+        const d = Math.hypot(nearEnemy.pos.x - p.pos.x, nearEnemy.pos.z - p.pos.z);
+        if (d < 6) {
+          tx = p.pos.x - (nearEnemy.pos.x - p.pos.x);
+          tz = p.pos.z - (nearEnemy.pos.z - p.pos.z);
+        } else {
+          tx = nearEnemy.pos.x;
+          tz = nearEnemy.pos.z;
+        }
+      }
+
+      const yaw = Math.atan2(-(tx - p.pos.x), -(tz - p.pos.z));
+      const inp = createEmptyInputFrame(yaw, 0);
+      inp.moveZ = 1;
+      const evs = engine.step(inp);
+      const post = engine.getState();
+      for (const ev of evs) {
+        if (ev.type === 'enemy_kill' && firstKillSec === null) firstKillSec = post.simTimeSec;
+        if (ev.type === 'player_level_up' && ev.level >= 2 && lv2Sec === null) lv2Sec = post.simTimeSec;
+      }
+      if (firstKillSec !== null && lv2Sec !== null) break;
+    }
+
+    expect(firstKillSec).not.toBeNull();
+    expect(firstKillSec!).toBeLessThanOrEqual(5.0);
+    expect(lv2Sec).not.toBeNull();
+    expect(lv2Sec!).toBeLessThanOrEqual(22.0);
+  });
+
+  it('pulls magnetized XP gems faster than a 22 m/s sliding player so pickups never trail forever', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 61004, characterId: 'Calcium', mapId: 'Desert', mapTier: 1 });
+    state.pickups.push({
+      id: state.nextEntityId++,
+      kind: 'xp_small',
+      pos: { x: state.player.pos.x, y: state.player.pos.y + 0.5, z: state.player.pos.z + 4.5 },
+      vel: { x: 0, y: 0, z: 0 },
+      value: 10,
+      magnetized: true,
+      ageSec: 0.1,
+    });
+
+    const xpBefore = state.player.xp;
+    for (let t = 0; t < 25; t++) {
+      state.player.vel.z = -22; // sustained 22 m/s slide directly away from gem
+      const inp = createEmptyInputFrame(0, 0);
+      inp.moveZ = 1;
+      inp.crouchSlide = true;
+      engine.step(inp);
+      if (engine.getState().player.xp > xpBefore) break;
+    }
+
+    expect(engine.getState().player.xp).toBeGreaterThanOrEqual(xpBefore + 10);
+  });
+});

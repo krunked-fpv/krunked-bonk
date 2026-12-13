@@ -114,6 +114,75 @@ export function populateInitialInteractables(
     costGold: 0,
   });
 
+  // Guarantee crisp starter sightline objectives (Pot pair, ChargeShrine, Chest) within 15-30m of spawn!
+  const spawnPt = terrain.getSpawnPoint();
+  const placeNearSpawn = (angleRad: number, dist: number): Vec3 => {
+    const raw: Vec3 = {
+      x: spawnPt.x + Math.cos(angleRad) * dist,
+      y: spawnPt.y,
+      z: spawnPt.z + Math.sin(angleRad) * dist,
+    };
+    const clamped = terrain.clampToArena(raw, 6);
+    const sample = terrain.sample(clamped.x, clamped.z);
+    return { x: clamped.x, y: sample.height, z: clamped.z };
+  };
+
+  const starterPotPos = placeNearSpawn(-1.95 + (rng() - 0.5) * 0.25, 19 + rng() * 3);
+  if (distSqXZ(starterPotPos.x, starterPotPos.z, clampedBoss.x, clampedBoss.z) >= 81) {
+    const potDef = defByKind.get('Pot');
+    for (let p = 0; p < 2; p++) {
+      const offsetX = p === 0 ? -1.3 : 1.3;
+      const potSample = terrain.sample(starterPotPos.x + offsetX, starterPotPos.z);
+      state.interactables.push({
+        id: state.nextEntityId++,
+        kind: 'Pot',
+        variant: potVariant,
+        pos: { x: starterPotPos.x + offsetX, y: potSample.height, z: starterPotPos.z },
+        radius: potDef?.interactRadius ?? 2.2,
+        used: false,
+        active: true,
+        chargeProgress: 0,
+        chargeDurationSec: 0,
+        costGold: 0,
+      });
+    }
+  }
+
+  const starterShrinePos = placeNearSpawn(-1.15 + (rng() - 0.5) * 0.25, 22 + rng() * 4);
+  if (distSqXZ(starterShrinePos.x, starterShrinePos.z, clampedBoss.x, clampedBoss.z) >= 100) {
+    const shrineDef = defByKind.get('ChargeShrine');
+    state.interactables.push({
+      id: state.nextEntityId++,
+      kind: 'ChargeShrine',
+      variant: rng() < 0.15 ? 'golden' : 'normal',
+      pos: starterShrinePos,
+      radius: shrineDef?.interactRadius ?? 5.5,
+      used: false,
+      active: true,
+      chargeProgress: 0,
+      chargeDurationSec: shrineDef?.chargeDurationSec ?? 5.0,
+      costGold: 0,
+    });
+  }
+
+  const starterChestPos = placeNearSpawn(-2.55 + (rng() - 0.5) * 0.25, 25 + rng() * 5);
+  if (distSqXZ(starterChestPos.x, starterChestPos.z, clampedBoss.x, clampedBoss.z) >= 100) {
+    const chestDef = defByKind.get('Chest');
+    const isFreeStarter = rng() < 0.2;
+    state.interactables.push({
+      id: state.nextEntityId++,
+      kind: 'Chest',
+      variant: isFreeStarter ? 'free' : 'normal',
+      pos: starterChestPos,
+      radius: chestDef?.interactRadius ?? 3.4,
+      used: false,
+      active: true,
+      chargeProgress: 0,
+      chargeDurationSec: 0,
+      costGold: isFreeStarter ? 0 : chestDef?.baseGoldCost ?? 25,
+    });
+  }
+
   // Guarantee ALL special encounter types appear across every map!
   const specialRotation: readonly InteractableKind[] = [
     'ShrineMoai',
@@ -134,8 +203,8 @@ export function populateInitialInteractables(
     const sample = terrain.sample(clamped.x, clamped.z);
     const pos: Vec3 = { x: clamped.x, y: sample.height, z: clamped.z };
 
-    const mod = i % 5;
-    if (mod === 0) {
+    const mod = i % 6;
+    if (mod === 0 || mod === 4) {
       const def = defByKind.get('ChargeShrine');
       const isGolden = rng() < 0.15;
       state.interactables.push({
@@ -184,7 +253,7 @@ export function populateInitialInteractables(
         chargeDurationSec: kind === 'Microwave' ? 3 : 0, // 3 max uses before exploding!
         costGold: def?.baseGoldCost ?? 0,
       });
-    } else if (mod === 3) {
+    } else {
       const def = defByKind.get('Pot');
       for (let p = 0; p < 2; p++) {
         const offsetX = p === 0 ? -1.4 : 1.4;
@@ -202,21 +271,6 @@ export function populateInitialInteractables(
           costGold: 0,
         });
       }
-    } else {
-      const def = defByKind.get('ChargeShrine');
-      const isGolden = rng() < 0.15;
-      state.interactables.push({
-        id: state.nextEntityId++,
-        kind: 'ChargeShrine',
-        variant: isGolden ? 'golden' : 'normal',
-        pos,
-        radius: def?.interactRadius ?? 5.5,
-        used: false,
-        active: true,
-        chargeProgress: 0,
-        chargeDurationSec: def?.chargeDurationSec ?? 5.0,
-        costGold: 0,
-      });
     }
   }
 
@@ -592,9 +646,12 @@ export function stepEncounters(
         if (roll < 0.45) {
           spawnPickup(state, 'gold', obj.pos, Math.round((10 + minutes * 4) * rewardMult), rng);
         } else if (roll < 0.8) {
-          spawnPickup(state, 'xp_medium', obj.pos, Math.round((14 + minutes * 5) * rewardMult), rng);
+          spawnPickup(state, 'xp_medium', obj.pos, Math.round((10 + minutes * 5) * rewardMult), rng);
         } else {
           spawnPickup(state, 'health', obj.pos, Math.round(25 * rewardMult), rng);
+        }
+        if (rng() < 0.12) {
+          spawnPickup(state, 'silver', obj.pos, 1, rng);
         }
         events.push({
           type: 'interactable_used',
@@ -982,9 +1039,32 @@ export function stepPickups(
   const player = state.player;
   const pickupRange = Math.max(1.0, player.stats.PickupRange);
   const pickupRangeSq = pickupRange * pickupRange;
-  const collectRadiusSq = 1.65 * 1.65;
+  const collectRadiusSq = 1.85 * 1.85;
+  const playerHorizSpeed = Math.hypot(player.vel.x, player.vel.z);
   const onKill = (e: SimState['enemies'][number], exec: boolean, wid?: string) =>
     handleEnemyDeath(state, catalog, e, exec, wid, rng, events, recalcStats);
+
+  // Deterministically consolidate excess loose XP gems so swarms stay crisp & lag-free (100% XP preserved)
+  if (state.pickups.length > 95 && state.tick % 15 === 0) {
+    const mergeRadiusSq = 9.0 * 9.0;
+    let merges = 0;
+    for (let i = 0; i < state.pickups.length && merges < 18; i++) {
+      const a = state.pickups[i];
+      if (a.magnetized || (a.kind !== 'xp_small' && a.kind !== 'xp_medium')) continue;
+      for (let j = i + 1; j < state.pickups.length; j++) {
+        const b = state.pickups[j];
+        if (b.magnetized || (b.kind !== 'xp_small' && b.kind !== 'xp_medium')) continue;
+        if (distSqXZ(a.pos.x, a.pos.z, b.pos.x, b.pos.z) <= mergeRadiusSq) {
+          a.value += b.value;
+          a.kind = a.value >= 40 ? 'xp_large' : a.value >= 12 ? 'xp_medium' : 'xp_small';
+          a.ageSec = Math.min(a.ageSec, b.ageSec);
+          state.pickups.splice(j, 1);
+          merges += 1;
+          break;
+        }
+      }
+    }
+  }
 
   for (let i = state.pickups.length - 1; i >= 0; i--) {
     const p = state.pickups[i];
@@ -1005,7 +1085,8 @@ export function stepPickups(
       const dy = player.pos.y + 1.0 - p.pos.y;
       const dz = player.pos.z - p.pos.z;
       const dist = Math.hypot(dx, dy, dz) || 0.001;
-      const pullSpeed = Math.min(48, 22 + p.ageSec * 4);
+      const basePull = Math.max(26, playerHorizSpeed + 16);
+      const pullSpeed = Math.min(72, basePull + Math.min(28, p.ageSec * 10));
       p.pos.x += (dx / dist) * pullSpeed * dt;
       p.pos.y += (dy / dist) * pullSpeed * dt;
       p.pos.z += (dz / dist) * pullSpeed * dt;
