@@ -278,6 +278,8 @@ export interface SfxTriggerRequest {
   readonly debuff?: DebuffType;
   /** Optional raw weaponId for finer Custom Pack clip lookup */
   readonly weaponId?: string;
+  /** Optional flavor variant forwarded to the synth (e.g. `golden`, `crypt_altar`) */
+  readonly variant?: string;
 }
 
 export const SFX_MANIFEST: Readonly<Record<SfxCueId, SfxCueDef>> = Object.freeze({
@@ -1925,7 +1927,7 @@ export function mapSimEventToSfxRequests(event: SimEvent): SfxTriggerRequest[] {
       const cueId = mapInteractableKindToCue(event.kind);
       const intensity = event.variant === 'golden' ? 1.15 : 1.0;
       const pitchScale = event.kind === 'ShrineCursed' ? 0.84 : undefined;
-      return [{ cueId, intensity, pitchScale }];
+      return [{ cueId, intensity, pitchScale, variant: event.variant }];
     }
 
     case 'pylon_charged':
@@ -1963,9 +1965,23 @@ export function mapSimEventToSfxRequests(event: SimEvent): SfxTriggerRequest[] {
 
 interface ActiveVoiceRecord {
   cueId: SfxCueId;
+  category: SfxCategory;
   priority: number;
   expiresAtMs: number;
 }
+
+/**
+ * Per-category simultaneous voice caps (on top of per-cue `maxPolyphony` and the global cap)
+ * so dense weapon barrages or hit storms can never crowd out pickups, stingers or UI.
+ */
+export const SFX_CATEGORY_POLYPHONY_CAPS: Readonly<Record<SfxCategory, number>> = Object.freeze({
+  combat: 10,
+  weapon: 10,
+  movement: 4,
+  pickup: 8,
+  world: 6,
+  ui: 4,
+});
 
 export interface SpamFilterAcquireResult {
   readonly allowed: boolean;
@@ -2002,35 +2018,35 @@ export class AudioSpamFilter {
     }
 
     let cueActiveCount = 0;
+    let categoryActiveCount = 0;
     for (let i = 0; i < this.activeVoices.length; i++) {
-      if (this.activeVoices[i].cueId === cueId) {
-        cueActiveCount++;
-      }
+      const voice = this.activeVoices[i];
+      if (voice.cueId === cueId) cueActiveCount++;
+      if (voice.category === def.category) categoryActiveCount++;
     }
 
     if (cueActiveCount >= def.maxPolyphony) {
       return { allowed: false, densityGainScale: 1.0 };
     }
 
-    if (this.activeVoices.length >= this.maxGlobalPolyphony) {
-      // Allow high-priority cues to steal the lowest-priority active voice.
-      let lowestIndex = -1;
-      let lowestPriority = def.priority;
-      for (let i = 0; i < this.activeVoices.length; i++) {
-        if (this.activeVoices[i].priority < lowestPriority) {
-          lowestPriority = this.activeVoices[i].priority;
-          lowestIndex = i;
-        }
-      }
-      if (lowestIndex === -1) {
+    // Category cap: only a strictly higher-priority cue may steal within its own category.
+    if (categoryActiveCount >= SFX_CATEGORY_POLYPHONY_CAPS[def.category]) {
+      if (!this.stealLowestPriorityVoice(def.priority, def.category)) {
         return { allowed: false, densityGainScale: 1.0 };
       }
-      this.activeVoices.splice(lowestIndex, 1);
+    }
+
+    if (this.activeVoices.length >= this.maxGlobalPolyphony) {
+      // Allow high-priority cues to steal the lowest-priority active voice.
+      if (!this.stealLowestPriorityVoice(def.priority, null)) {
+        return { allowed: false, densityGainScale: 1.0 };
+      }
     }
 
     this.lastPlayedMs.set(cueId, nowMs);
     this.activeVoices.push({
       cueId,
+      category: def.category,
       priority: def.priority,
       expiresAtMs: nowMs + def.estimatedDurationMs,
     });
@@ -2059,6 +2075,46 @@ export class AudioSpamFilter {
       this.pruneExpired(nowMs);
     }
     return this.activeVoices.length;
+  }
+
+  /** Active voices tracked for a single cue (optionally pruning at `nowMs`). */
+  public getCueVoiceCount(cueId: SfxCueId, nowMs?: number): number {
+    if (nowMs !== undefined) this.pruneExpired(nowMs);
+    let n = 0;
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      if (this.activeVoices[i].cueId === cueId) n++;
+    }
+    return n;
+  }
+
+  /** Active voices tracked for a whole category (optionally pruning at `nowMs`). */
+  public getCategoryVoiceCount(category: SfxCategory, nowMs?: number): number {
+    if (nowMs !== undefined) this.pruneExpired(nowMs);
+    let n = 0;
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      if (this.activeVoices[i].category === category) n++;
+    }
+    return n;
+  }
+
+  public getMaxGlobalPolyphony(): number {
+    return this.maxGlobalPolyphony;
+  }
+
+  private stealLowestPriorityVoice(priority: number, category: SfxCategory | null): boolean {
+    let lowestIndex = -1;
+    let lowestPriority = priority;
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const voice = this.activeVoices[i];
+      if (category !== null && voice.category !== category) continue;
+      if (voice.priority < lowestPriority) {
+        lowestPriority = voice.priority;
+        lowestIndex = i;
+      }
+    }
+    if (lowestIndex === -1) return false;
+    this.activeVoices.splice(lowestIndex, 1);
+    return true;
   }
 
   public reset(): void {

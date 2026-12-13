@@ -5,12 +5,19 @@
 export {
   AudioEngine,
   createAudioEngine,
+  type AudioDiagnostics,
+  type AudioMixSettings,
   type AudioSettingsPatch,
   type MusicContextSnapshot,
 } from './AudioEngine';
 
 export {
+  CHARGE_HUM_GAIN,
   ProceduralSynth,
+  SYNTH_MAX_LIVE_SOURCES,
+  XP_PENTATONIC_HZ,
+  type ChargeHumKind,
+  type SlideSurface,
   type SynthPlayParams,
 } from './ProceduralSynth';
 
@@ -28,6 +35,7 @@ export {
   resolveMusicTrackForContext,
   resolveWeaponAudioFamily,
   resolveWeaponFireCue,
+  SFX_CATEGORY_POLYPHONY_CAPS,
   SFX_MANIFEST,
   SOUND_MANIFEST,
   WEAPON_FAMILY_TO_CUE,
@@ -47,12 +55,14 @@ export {
 } from './soundManifest';
 
 export {
+  getTrackMixProfile,
   MusicSequencer,
   noteToFreq,
   PROCEDURAL_TRACKS,
   type DrumHit,
   type ProceduralTrackDef,
   type StepNote,
+  type TrackMixProfile,
   type TrackSection,
   type TrackVoiceConfig,
 } from './tracks';

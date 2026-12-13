@@ -13,6 +13,7 @@
 
 import {
   CUSTOM_PACK_DEV_PREFIX,
+  DARKNESS_LAMP_CHARGE_DURATION_SEC,
   FIXED_DT,
   MAX_ALLOWED_TIMESTEP,
   MAX_SUBSTEPS_PER_FRAME,
@@ -153,6 +154,9 @@ export class GameApp {
   private activeLoadedMapKey = '';
   private customPackName: string | null = null;
   private debugDrawerOpen = false;
+  /** Lit Darkness Lamp count last frame (lamps emit no SimEvent; audio diffs state) */
+  private lastLitLampCount = 0;
+  private lastLampTotal = 0;
   private consoleErrorCount = 0;
   private originalConsoleError: ((...args: unknown[]) => void) | null = null;
 
@@ -983,29 +987,82 @@ export class GameApp {
       const horizSpeed = Math.hypot(p.vel.x, p.vel.z);
       this.audio.setContinuousMovement(horizSpeed, p.isSliding, p.railId !== null);
 
-      // Find any active ChargeShrine currently being charged by player
-      let shrineRatio: number | null = null;
-      for (let i = 0; i < state.interactables.length; i++) {
+      // Find any ChargeShrine / Boss Pylon / Darkness Lamp currently being charged by player
+      let chargeRatio: number | null = null;
+      let chargeKind: 'shrine' | 'pylon' | 'lamp' = 'shrine';
+      const inRing = (pos: { x: number; z: number }, radius: number): boolean => {
+        const dx = p.pos.x - pos.x;
+        const dz = p.pos.z - pos.z;
+        return dx * dx + dz * dz <= radius * radius;
+      };
+      for (let i = 0; i < state.interactables.length && chargeRatio === null; i++) {
         const it = state.interactables[i]!;
         if (
           it.kind === 'ChargeShrine' &&
           !it.used &&
           it.active &&
           it.chargeProgress > 0 &&
-          it.chargeDurationSec > 0
+          it.chargeDurationSec > 0 &&
+          inRing(it.pos, it.radius)
         ) {
-          const dx = p.pos.x - it.pos.x;
-          const dz = p.pos.z - it.pos.z;
-          if (dx * dx + dz * dz <= it.radius * it.radius) {
-            shrineRatio = it.chargeProgress / it.chargeDurationSec;
-            break;
-          }
+          chargeRatio = it.chargeProgress / it.chargeDurationSec;
         }
       }
-      this.audio.setShrineChargeProgress(shrineRatio);
+      for (let i = 0; i < state.pylons.length && chargeRatio === null; i++) {
+        const py = state.pylons[i]!;
+        if (
+          py.active &&
+          !py.cleansed &&
+          py.chargeProgress > 0 &&
+          py.chargeDurationSec > 0 &&
+          inRing(py.pos, py.radius)
+        ) {
+          chargeRatio = py.chargeProgress / py.chargeDurationSec;
+          chargeKind = 'pylon';
+        }
+      }
+      let litLamps = 0;
+      for (let i = 0; i < state.darknessLamps.length; i++) {
+        const lamp = state.darknessLamps[i]!;
+        if (lamp.lit) {
+          litLamps++;
+          continue;
+        }
+        const dur =
+          lamp.chargeDurationSec && lamp.chargeDurationSec > 0
+            ? lamp.chargeDurationSec
+            : DARKNESS_LAMP_CHARGE_DURATION_SEC;
+        if (chargeRatio === null && lamp.chargeProgress > 0 && inRing(lamp.pos, lamp.radius)) {
+          chargeRatio = lamp.chargeProgress / dur;
+          chargeKind = 'lamp';
+        }
+      }
+      const lampTotal = state.darknessLamps.length;
+      // The sim clears the lamp array on the same tick the final lamp lights
+      const finalLampLit =
+        lampTotal === 0 &&
+        this.lastLampTotal > 0 &&
+        this.lastLitLampCount === this.lastLampTotal - 1 &&
+        !state.darknessActive;
+      if (litLamps > this.lastLitLampCount || finalLampLit) {
+        this.audio.playSfx('lamp_lit', finalLampLit ? { intensity: 1.15 } : undefined);
+      }
+      this.lastLitLampCount = litLamps;
+      this.lastLampTotal = lampTotal;
+      this.audio.setChargeProgress(chargeRatio, chargeKind);
     } else {
       this.audio.setContinuousMovement(0, false, false);
-      this.audio.setShrineChargeProgress(null);
+      this.audio.setChargeProgress(null);
+      const runOver =
+        state.phase === 'title' ||
+        state.phase === 'character_select' ||
+        state.phase === 'map_select' ||
+        state.phase === 'game_over' ||
+        state.phase === 'victory';
+      if (runOver) {
+        this.lastLitLampCount = 0;
+        this.lastLampTotal = 0;
+      }
     }
 
     this.audio.update(dtSec);

@@ -1,5 +1,12 @@
 /**
- * KRUNKEDBONK — Procedural Step-Sequencer Soundtrack Engine (Wave 2 — Full 19-Track OST)
+ * KRUNKEDBONK — Procedural Step-Sequencer Soundtrack Engine (Full 19-Track OST)
+ *
+ * Sprint 4 warm voice engine: raw square / saw voices are rendered through band-limited,
+ * rolled-off PeriodicWave tables (30% pulse, tilted saw); leads get stereo unison + delayed
+ * vibrato, bass gets a sine sub + pluck filter, drums are a punchy kick (with a sidechain
+ * "pump" on pads/bass) + snappy snare + humanized hats, and every track bus has a tempo-synced
+ * ping-pong delay and a warmth lowpass (per-track `TrackMixProfile`). Track buses crossfade on
+ * switch and are disconnected once silent; every note disconnects itself on `onended`.
  *
  * Intro -> Seamless Loop retro-arcade & gothic-synth Web Audio tracks
  * (strict 16th-note grid: every bar has exact 16 tokens across all voices):
@@ -1272,14 +1279,98 @@ export const PROCEDURAL_TRACKS: Readonly<Record<MusicTrackId, ProceduralTrackDef
 });
 
 // ============================================================================
-// 3. LOOKAHEAD WEB AUDIO STEP SEQUENCER (INTRO -> SEAMLESS LOOP)
+// 3. WARM MIX PROFILES (per-track stereo width, ping-pong delay & kick pump)
 // ============================================================================
+
+export interface TrackMixProfile {
+  /** Wet level of the tempo-synced ping-pong delay (0..0.4) */
+  readonly delayMix: number;
+  /** Delay time in 16th-note steps */
+  readonly delaySteps: number;
+  /** Kick-triggered sidechain dip depth applied to harmony/counter/bass (0..0.4) */
+  readonly pumpDepth: number;
+  /** Stereo spread of lead unison / harmony / counter voices (0..0.6) */
+  readonly width: number;
+  /** Master lowpass "warmth" ceiling for the whole track bus (Hz) */
+  readonly warmthHz: number;
+}
+
+const DEFAULT_MIX_PROFILE: TrackMixProfile = {
+  delayMix: 0.14,
+  delaySteps: 3,
+  pumpDepth: 0.16,
+  width: 0.24,
+  warmthHz: 7800,
+};
+
+const TRACK_MIX_OVERRIDES: Readonly<Partial<Record<MusicTrackId, Partial<TrackMixProfile>>>> = {
+  title: { delayMix: 0.24, pumpDepth: 0.1, width: 0.32, warmthHz: 6400 },
+  forest_1: { delayMix: 0.12, pumpDepth: 0.14 },
+  forest_2: { delayMix: 0.18, width: 0.3 },
+  forest_3: { pumpDepth: 0.2 },
+  forest_boss: { pumpDepth: 0.24, delayMix: 0.1, warmthHz: 8600 },
+  desert_1: { delayMix: 0.16, width: 0.3 },
+  desert_2: { delayMix: 0.22, width: 0.34, warmthHz: 6800 },
+  desert_3: { pumpDepth: 0.2 },
+  desert_boss: { pumpDepth: 0.24, delayMix: 0.1, warmthHz: 8600 },
+  graveyard: { delayMix: 0.22, delaySteps: 4, width: 0.3, warmthHz: 6200 },
+  graveyard_boss: { pumpDepth: 0.24, delayMix: 0.12, warmthHz: 8400 },
+  final_boss: { pumpDepth: 0.26, delayMix: 0.12, width: 0.3, warmthHz: 9000 },
+  final_swarm: { pumpDepth: 0.28, delayMix: 0.08, warmthHz: 9000 },
+  calcium: { pumpDepth: 0.24, delayMix: 0.08, width: 0.28 },
+  megachad: { pumpDepth: 0.3, delayMix: 0.12 },
+  dicy: { delayMix: 0.16, pumpDepth: 0.12, width: 0.32 },
+  space: { delayMix: 0.32, delaySteps: 3, pumpDepth: 0.08, width: 0.42, warmthHz: 6800 },
+  victory: { delayMix: 0.2, pumpDepth: 0, width: 0.3 },
+  game_over: { delayMix: 0.28, delaySteps: 4, pumpDepth: 0, width: 0.3, warmthHz: 5200 },
+};
+
+export function getTrackMixProfile(trackId: MusicTrackId): TrackMixProfile {
+  return { ...DEFAULT_MIX_PROFILE, ...(TRACK_MIX_OVERRIDES[trackId] ?? {}) };
+}
+
+// ============================================================================
+// 4. LOOKAHEAD WEB AUDIO STEP SEQUENCER (INTRO -> SEAMLESS LOOP)
+// ============================================================================
+
+/** Persistent per-track sub-bus graph (created on playTrack, retired on switch/stop). */
+interface TrackBus {
+  readonly out: GainNode;
+  readonly pump: GainNode;
+  readonly leadL: AudioNode;
+  readonly leadR: AudioNode;
+  readonly leadC: AudioNode;
+  readonly harmony: AudioNode;
+  readonly counter: AudioNode;
+  readonly bass: AudioNode;
+  readonly drums: AudioNode;
+  readonly hats: AudioNode;
+  readonly delaySend: GainNode;
+  readonly nodes: AudioNode[];
+  readonly profile: TrackMixProfile;
+}
+
+interface RetiredBus {
+  readonly bus: TrackBus;
+  readonly at: number;
+}
+
+interface NoteGroup {
+  pending: number;
+  readonly nodes: AudioNode[];
+}
+
+/** Band-limited, gently rolled-off wavetables replacing raw square / sawtooth. */
+type WarmWaveId = 'pulse' | 'saw';
 
 export class MusicSequencer {
   private readonly ctx: AudioContext;
   private readonly output: AudioNode;
   private readonly noiseBuffer: AudioBuffer;
-  private trackGain: GainNode | null = null;
+  private readonly hasPanner: boolean;
+  private readonly waves = new Map<WarmWaveId, PeriodicWave>();
+  private bus: TrackBus | null = null;
+  private readonly retired: RetiredBus[] = [];
   private currentTrack: ProceduralTrackDef | null = null;
   private inIntro = false;
   private stepIndex = 0;
@@ -1287,13 +1378,15 @@ export class MusicSequencer {
   private finishedStinger = false;
   private running = false;
   private disposed = false;
+  private liveSources = 0;
 
   private readonly lookaheadSec = 0.14;
 
   constructor(ctx: AudioContext, output: AudioNode) {
     this.ctx = ctx;
     this.output = output;
-    this.noiseBuffer = this.createDrumNoiseBuffer(0.7);
+    this.noiseBuffer = this.createDrumNoiseBuffer(1.0);
+    this.hasPanner = typeof (ctx as Partial<AudioContext>).createStereoPanner === 'function';
   }
 
   public getCurrentTrackId(): MusicTrackId | null {
@@ -1312,6 +1405,16 @@ export class MusicSequencer {
     return this.stepIndex;
   }
 
+  /** Scheduled note/drum sources that have not yet ended. */
+  public getLiveSourceCount(): number {
+    return this.liveSources;
+  }
+
+  /** Track buses that are fading out and still awaiting disconnection. */
+  public getRetiredBusCount(): number {
+    return this.retired.length;
+  }
+
   /** Start or crossfade to a procedural track (no-op if already playing that track). */
   public playTrack(trackId: MusicTrackId, forceRestart = false): void {
     if (this.disposed || this.ctx.state === 'closed') return;
@@ -1322,29 +1425,18 @@ export class MusicSequencer {
     const track = PROCEDURAL_TRACKS[trackId];
     const now = this.ctx.currentTime;
 
-    // Fade out previous track bus smoothly so transitions never pop
-    if (this.trackGain) {
-      const oldGain = this.trackGain;
-      try {
-        oldGain.gain.cancelScheduledValues(now);
-        oldGain.gain.setValueAtTime(oldGain.gain.value, now);
-        oldGain.gain.linearRampToValueAtTime(0.0001, now + 0.2);
-      } catch {
-        // Ignore ramp errors on closing context
-      }
-      this.trackGain = null;
-    }
+    // Crossfade: fade the previous bus out, disconnect it once silent
+    this.retireCurrentBus(0.22);
 
-    const newBus = this.ctx.createGain();
-    newBus.gain.setValueAtTime(0.0001, now);
-    newBus.gain.linearRampToValueAtTime(track.gain, now + 0.08);
-    newBus.connect(this.output);
+    const bus = this.createTrackBus(getTrackMixProfile(trackId), track.bpm);
+    bus.out.gain.setValueAtTime(0, now);
+    bus.out.gain.linearRampToValueAtTime(track.gain, now + 0.12);
 
-    this.trackGain = newBus;
+    this.bus = bus;
     this.currentTrack = track;
     this.inIntro = track.intro !== null;
     this.stepIndex = 0;
-    this.nextStepTime = now + 0.03;
+    this.nextStepTime = now + 0.04;
     this.finishedStinger = false;
     this.running = true;
 
@@ -1356,32 +1448,21 @@ export class MusicSequencer {
     this.running = false;
     this.currentTrack = null;
     this.finishedStinger = false;
-
-    if (this.trackGain && this.ctx.state !== 'closed') {
-      const now = this.ctx.currentTime;
-      const oldGain = this.trackGain;
-      try {
-        oldGain.gain.cancelScheduledValues(now);
-        oldGain.gain.setValueAtTime(oldGain.gain.value, now);
-        oldGain.gain.linearRampToValueAtTime(0.0001, now + Math.max(0.02, fadeSec));
-      } catch {
-        // Ignore
-      }
-    }
-    this.trackGain = null;
+    this.retireCurrentBus(fadeSec);
   }
 
   /**
-   * Call periodically (from AudioEngine.update) to schedule upcoming 16th-note steps
+   * Call every frame (from AudioEngine.update) to schedule upcoming 16th-note steps
    * within the lookahead window with sample-accurate Web Audio timestamps.
    */
   public tick(): void {
+    if (this.disposed) return;
+    this.collectRetiredBuses();
     if (
-      this.disposed ||
       !this.running ||
       this.finishedStinger ||
       !this.currentTrack ||
-      !this.trackGain ||
+      !this.bus ||
       this.ctx.state !== 'running'
     ) {
       return;
@@ -1392,7 +1473,7 @@ export class MusicSequencer {
     const stepDur = 60 / track.bpm / 4;
     const swing = track.voices.swing ?? 0;
 
-    // Guard against tab-background catchup storms
+    // Guard against tab-background catch-up storms
     if (now - this.nextStepTime > 0.5) {
       this.nextStepTime = now + 0.025;
     }
@@ -1404,21 +1485,14 @@ export class MusicSequencer {
       safetyCounter++;
       const section = this.inIntro && track.intro ? track.intro : track.loop;
       const swingOffset = this.stepIndex % 2 === 1 ? stepDur * swing : 0;
-      this.scheduleStep(
-        track,
-        section,
-        this.stepIndex,
-        this.nextStepTime + swingOffset,
-        stepDur,
-        this.trackGain,
-      );
+      this.scheduleStep(track, section, this.stepIndex, this.nextStepTime + swingOffset, stepDur, this.bus);
 
       this.nextStepTime += stepDur;
       this.stepIndex++;
 
       if (this.stepIndex >= section.steps) {
         if (this.inIntro) {
-          // Seamless handoff from Intro -> Loop on exact next 16th boundary
+          // Seamless handoff from Intro -> Loop on the exact next 16th boundary
           this.inIntro = false;
           this.stepIndex = 0;
         } else if (track.looping) {
@@ -1433,8 +1507,136 @@ export class MusicSequencer {
   }
 
   public dispose(): void {
-    this.disposed = true;
+    if (this.disposed) return;
     this.stop(0.02);
+    for (const r of this.retired) {
+      this.disconnectAll(r.bus.nodes);
+    }
+    this.retired.length = 0;
+    this.disposed = true;
+  }
+
+  // ==========================================================================
+  // BUS GRAPH
+  // ==========================================================================
+
+  private retireCurrentBus(fadeSec: number): void {
+    const bus = this.bus;
+    this.bus = null;
+    if (!bus || this.ctx.state === 'closed') return;
+    const now = this.ctx.currentTime;
+    const fade = Math.max(0.02, fadeSec);
+    try {
+      bus.out.gain.cancelScheduledValues(now);
+      bus.out.gain.setValueAtTime(bus.out.gain.value, now);
+      bus.out.gain.linearRampToValueAtTime(0, now + fade);
+    } catch {
+      // Ignore ramp errors on a closing context
+    }
+    // Keep the delay tail alive briefly, then disconnect the whole sub-graph
+    this.retired.push({ bus, at: now + fade + 0.08 });
+  }
+
+  private collectRetiredBuses(): void {
+    if (this.retired.length === 0) return;
+    const now = this.ctx.currentTime;
+    let write = 0;
+    for (let i = 0; i < this.retired.length; i++) {
+      const r = this.retired[i];
+      if (now >= r.at) {
+        this.disconnectAll(r.bus.nodes);
+      } else {
+        this.retired[write++] = r;
+      }
+    }
+    this.retired.length = write;
+  }
+
+  private makePan(pan: number, nodes: AudioNode[]): AudioNode {
+    if (this.hasPanner) {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      nodes.push(p);
+      return p;
+    }
+    const g = this.ctx.createGain();
+    nodes.push(g);
+    return g;
+  }
+
+  private createTrackBus(profile: TrackMixProfile, bpm: number): TrackBus {
+    const ctx = this.ctx;
+    const nodes: AudioNode[] = [];
+    const w = Math.max(0, Math.min(0.6, profile.width));
+
+    const out = ctx.createGain();
+    out.gain.value = 0;
+    const warmth = ctx.createBiquadFilter();
+    warmth.type = 'lowpass';
+    warmth.frequency.value = profile.warmthHz;
+    warmth.Q.value = 0.5;
+    const pump = ctx.createGain();
+    pump.gain.value = 1;
+    const sum = ctx.createGain();
+    nodes.push(out, warmth, pump, sum);
+
+    sum.connect(warmth);
+    warmth.connect(out);
+    out.connect(this.output);
+    pump.connect(sum);
+
+    const leadL = this.makePan(-w * 0.6, nodes);
+    const leadR = this.makePan(w * 0.6, nodes);
+    const leadC = this.makePan(0, nodes);
+    const harmony = this.makePan(-w * 1.25, nodes);
+    const counter = this.makePan(w * 1.25, nodes);
+    const bass = this.makePan(0, nodes);
+    const drums = this.makePan(0, nodes);
+    const hats = this.makePan(0.14, nodes);
+    leadL.connect(sum);
+    leadR.connect(sum);
+    leadC.connect(sum);
+    drums.connect(sum);
+    hats.connect(sum);
+    harmony.connect(pump);
+    counter.connect(pump);
+    bass.connect(pump);
+
+    // Tempo-synced ping-pong delay (feedback loop contains DelayNodes -> legal cycle)
+    const delaySend = ctx.createGain();
+    delaySend.gain.value = 1;
+    const delayTime = Math.min(1.5, (60 / bpm / 4) * Math.max(1, profile.delaySteps));
+    const delayL = ctx.createDelay(2.0);
+    const delayR = ctx.createDelay(2.0);
+    delayL.delayTime.value = delayTime;
+    delayR.delayTime.value = delayTime;
+    const damp = ctx.createBiquadFilter();
+    damp.type = 'lowpass';
+    damp.frequency.value = 2600;
+    damp.Q.value = 0.5;
+    const fbLR = ctx.createGain();
+    const fbRL = ctx.createGain();
+    fbLR.gain.value = 0.36;
+    fbRL.gain.value = 0.36;
+    const wet = ctx.createGain();
+    wet.gain.value = Math.max(0, Math.min(0.4, profile.delayMix));
+    const panL = this.makePan(-0.65, nodes);
+    const panR = this.makePan(0.65, nodes);
+    nodes.push(delaySend, delayL, delayR, damp, fbLR, fbRL, wet);
+
+    delaySend.connect(delayL);
+    delayL.connect(damp);
+    damp.connect(panL);
+    damp.connect(fbLR);
+    fbLR.connect(delayR);
+    delayR.connect(panR);
+    delayR.connect(fbRL);
+    fbRL.connect(delayL);
+    panL.connect(wet);
+    panR.connect(wet);
+    wet.connect(sum);
+
+    return { out, pump, leadL, leadR, leadC, harmony, counter, bass, drums, hats, delaySend, nodes, profile };
   }
 
   // ==========================================================================
@@ -1447,21 +1649,22 @@ export class MusicSequencer {
     idx: number,
     time: number,
     stepDur: number,
-    bus: GainNode,
+    bus: TrackBus,
   ): void {
     const v = track.voices;
     const leadNote = section.lead[idx];
     if (leadNote) {
-      this.playMelodicVoice(
-        time,
-        leadNote.freq,
-        leadNote.lengthSteps * stepDur * 0.92,
-        v.leadWave,
-        v.leadGain * leadNote.velocity,
-        v.leadCutoffHz,
-        bus,
-        v.leadDetuneCents ?? 0,
-      );
+      const dur = leadNote.lengthSteps * stepDur * 0.92;
+      const gain = v.leadGain * leadNote.velocity;
+      const cutoff = Math.min(4200, v.leadCutoffHz);
+      const detune = v.leadDetuneCents ?? 0;
+      if (detune > 0) {
+        // Unison pair spread across the stereo field
+        this.playMelodicVoice(time, leadNote.freq, dur, v.leadWave, gain * 0.62, cutoff, bus.leadL, detune, 'lead', bus);
+        this.playMelodicVoice(time, leadNote.freq, dur, v.leadWave, gain * 0.62, cutoff, bus.leadR, -detune, 'lead', bus);
+      } else {
+        this.playMelodicVoice(time, leadNote.freq, dur, v.leadWave, gain, cutoff, bus.leadC, 0, 'lead', bus);
+      }
     }
 
     const harmNote = section.harmony[idx];
@@ -1472,9 +1675,11 @@ export class MusicSequencer {
         harmNote.lengthSteps * stepDur * 0.82,
         v.harmonyWave,
         v.harmonyGain * harmNote.velocity,
-        v.harmonyCutoffHz,
-        bus,
+        Math.min(3600, v.harmonyCutoffHz),
+        bus.harmony,
         0,
+        'harmony',
+        bus,
       );
     }
 
@@ -1486,9 +1691,11 @@ export class MusicSequencer {
         counterNote.lengthSteps * stepDur * 0.9,
         v.counterWave ?? 'triangle',
         (v.counterGain ?? 0.1) * counterNote.velocity,
-        v.counterCutoffHz ?? 1800,
-        bus,
+        Math.min(3600, v.counterCutoffHz ?? 1800),
+        bus.counter,
         0,
+        'counter',
+        bus,
       );
     }
 
@@ -1501,7 +1708,7 @@ export class MusicSequencer {
         v.bassWave,
         v.bassGain * bassNote.velocity,
         v.bassCutoffHz,
-        bus,
+        bus.bass,
       );
     }
 
@@ -1511,6 +1718,42 @@ export class MusicSequencer {
     }
   }
 
+  /** Applies the warm band-limited wavetables in place of raw square / saw. */
+  private applyWave(osc: OscillatorNode, wave: OscillatorType): void {
+    if (wave === 'square' || wave === 'sawtooth') {
+      const table = this.getWarmWave(wave === 'square' ? 'pulse' : 'saw');
+      if (table) {
+        osc.setPeriodicWave(table);
+        return;
+      }
+    }
+    osc.type = wave === 'custom' ? 'triangle' : wave;
+  }
+
+  private getWarmWave(id: WarmWaveId): PeriodicWave | null {
+    const cached = this.waves.get(id);
+    if (cached) return cached;
+    if (typeof (this.ctx as Partial<AudioContext>).createPeriodicWave !== 'function') return null;
+    const harmonics = 32;
+    const real: number[] = new Array<number>(harmonics + 1).fill(0);
+    const imag: number[] = new Array<number>(harmonics + 1).fill(0);
+    for (let n = 1; n <= harmonics; n++) {
+      if (id === 'pulse') {
+        // 30% duty pulse (NES-ish), harmonics rolled off for a warm, non-fizzy top end
+        const duty = 0.3;
+        const rolloff = 1 / (1 + Math.pow(n / 9, 2));
+        real[n] = ((2 / (n * Math.PI)) * Math.sin(n * Math.PI * duty)) * rolloff;
+      } else {
+        // Saw with gentle 1/n^1.5 tilt above the 8th harmonic
+        const rolloff = 1 / (1 + Math.pow(n / 8, 1.5));
+        imag[n] = ((n % 2 === 1 ? 1 : -1) * (2 / (n * Math.PI))) * rolloff;
+      }
+    }
+    const wave = this.ctx.createPeriodicWave(real, imag);
+    this.waves.set(id, wave);
+    return wave;
+  }
+
   private playMelodicVoice(
     t: number,
     freq: number,
@@ -1518,50 +1761,73 @@ export class MusicSequencer {
     wave: OscillatorType,
     gain: number,
     cutoffHz: number,
-    bus: GainNode,
+    dest: AudioNode,
     detuneCents: number,
+    role: 'lead' | 'harmony' | 'counter',
+    bus: TrackBus,
   ): void {
-    const filter = this.ctx.createBiquadFilter();
-    const env = this.ctx.createGain();
+    const ctx = this.ctx;
+    const safeDur = Math.max(0.05, dur);
+    const peak = Math.max(0.0002, gain);
+    const isPad = safeDur > 0.55 && role !== 'lead';
 
+    const osc = ctx.createOscillator();
+    this.applyWave(osc, wave);
+    osc.frequency.setValueAtTime(freq, t);
+    if (detuneCents !== 0) osc.detune.setValueAtTime(detuneCents, t);
+
+    // Filter envelope: brief "bloom" on attack settling to the voice's cutoff
+    const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.Q.value = 1.1;
-    filter.frequency.setValueAtTime(Math.min(12000, cutoffHz * 1.35), t);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(250, cutoffHz * 0.65), t + dur);
+    filter.Q.value = 0.8;
+    const bloom = Math.min(9000, cutoffHz * 1.7);
+    const settle = Math.max(260, cutoffHz * 0.75);
+    filter.frequency.setValueAtTime(isPad ? settle : bloom, t);
+    filter.frequency.exponentialRampToValueAtTime(isPad ? bloom * 0.7 : settle, t + Math.min(safeDur, isPad ? safeDur * 0.5 : 0.12));
 
-    const safeDur = Math.max(0.04, dur);
-    const attackDur = Math.min(0.008, safeDur * 0.3);
-    const attackEnd = t + attackDur;
-    const decayEnd = t + Math.max(attackDur + 0.005, Math.min(safeDur * 0.65, safeDur - 0.012));
-    env.gain.setValueAtTime(0.0008, t);
-    env.gain.linearRampToValueAtTime(Math.max(0.001, gain), attackEnd);
-    env.gain.linearRampToValueAtTime(Math.max(0.001, gain * 0.72), decayEnd);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + safeDur);
+    // ADSR: soft attack (no clicks), decay to sustain, exponential release
+    const env = ctx.createGain();
+    const attack = isPad ? Math.min(0.08, safeDur * 0.25) : Math.min(0.008, safeDur * 0.3);
+    const decayEnd = t + attack + Math.min(0.09, safeDur * 0.3);
+    const releaseStart = t + Math.max(attack + 0.01, safeDur * 0.8);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(peak, t + attack);
+    env.gain.linearRampToValueAtTime(peak * 0.74, Math.min(decayEnd, releaseStart));
+    env.gain.setValueAtTime(peak * 0.74, releaseStart);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + safeDur);
 
+    osc.connect(filter);
     filter.connect(env);
-    env.connect(bus);
+    env.connect(dest);
+    const group: NoteGroup = { pending: 0, nodes: [osc, filter, env] };
 
-    if (detuneCents > 0) {
-      const detuneRatio = Math.pow(2, detuneCents / 1200);
-      const oscA = this.ctx.createOscillator();
-      const oscB = this.ctx.createOscillator();
-      oscA.type = wave;
-      oscB.type = wave;
-      oscA.frequency.setValueAtTime(freq * detuneRatio, t);
-      oscB.frequency.setValueAtTime(freq / detuneRatio, t);
-      oscA.connect(filter);
-      oscB.connect(filter);
-      oscA.start(t);
-      oscB.start(t);
-      oscA.stop(t + safeDur + 0.02);
-      oscB.stop(t + safeDur + 0.02);
-    } else {
-      const osc = this.ctx.createOscillator();
-      osc.type = wave;
-      osc.frequency.setValueAtTime(freq, t);
-      osc.connect(filter);
-      osc.start(t);
-      osc.stop(t + safeDur + 0.02);
+    // Lead + counter feed the ping-pong delay for space
+    if ((role === 'lead' || role === 'counter') && bus.profile.delayMix > 0) {
+      const send = ctx.createGain();
+      send.gain.value = role === 'lead' ? 0.55 : 0.35;
+      env.connect(send);
+      send.connect(bus.delaySend);
+      group.nodes.push(send);
+    }
+
+    this.trackSource(group, osc);
+    osc.start(t);
+    osc.stop(t + safeDur + 0.02);
+
+    // Delayed vibrato on sustained lead notes for a singing, human feel
+    if (role === 'lead' && safeDur > 0.32) {
+      const lfo = ctx.createOscillator();
+      const depth = ctx.createGain();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(5.4, t);
+      depth.gain.setValueAtTime(0, t);
+      depth.gain.linearRampToValueAtTime(freq * 0.0045, t + Math.min(safeDur, 0.28));
+      lfo.connect(depth);
+      depth.connect(osc.frequency);
+      group.nodes.push(lfo, depth);
+      this.trackSource(group, lfo);
+      lfo.start(t);
+      lfo.stop(t + safeDur + 0.02);
     }
   }
 
@@ -1572,215 +1838,268 @@ export class MusicSequencer {
     wave: OscillatorType,
     gain: number,
     cutoffHz: number,
-    bus: GainNode,
+    dest: AudioNode,
   ): void {
-    const osc = this.ctx.createOscillator();
-    const filter = this.ctx.createBiquadFilter();
-    const env = this.ctx.createGain();
+    const ctx = this.ctx;
+    const safeDur = Math.max(0.06, dur);
+    const peak = Math.max(0.0002, gain);
 
-    osc.type = wave;
+    const osc = ctx.createOscillator();
+    this.applyWave(osc, wave);
     osc.frequency.setValueAtTime(freq, t);
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(freq, t);
+    const subGain = ctx.createGain();
+    subGain.gain.value = 0.5;
 
+    // Pluck filter envelope keeps the bass round and clean
+    const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.Q.value = 1.6;
-    filter.frequency.setValueAtTime(cutoffHz * 1.6, t);
-    filter.frequency.exponentialRampToValueAtTime(
-      Math.max(140, cutoffHz * 0.45),
-      t + Math.max(0.05, dur),
-    );
+    filter.Q.value = 1.2;
+    filter.frequency.setValueAtTime(Math.min(4000, cutoffHz * 2.2), t);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(140, cutoffHz * 0.55), t + Math.min(safeDur, 0.14));
 
-    const safeDur = Math.max(0.045, dur);
-    env.gain.setValueAtTime(0.0008, t);
-    env.gain.linearRampToValueAtTime(Math.max(0.001, gain), t + 0.006);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + safeDur);
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(peak, t + 0.005);
+    env.gain.linearRampToValueAtTime(peak * 0.8, t + Math.min(safeDur * 0.5, 0.08));
+    env.gain.exponentialRampToValueAtTime(0.0001, t + safeDur);
 
     osc.connect(filter);
     filter.connect(env);
-    env.connect(bus);
+    sub.connect(subGain);
+    subGain.connect(env);
+    env.connect(dest);
+
+    const group: NoteGroup = { pending: 0, nodes: [osc, sub, subGain, filter, env] };
+    this.trackSource(group, osc);
+    this.trackSource(group, sub);
     osc.start(t);
+    sub.start(t);
     osc.stop(t + safeDur + 0.02);
+    sub.stop(t + safeDur + 0.02);
   }
 
-  private playDrumHit(t: number, hit: DrumHit, gain: number, bus: GainNode): void {
+  // ==========================================================================
+  // DRUM KIT (punchy kick w/ pump, snappy snare, crisp hats, cymbals, toms, bells)
+  // ==========================================================================
+
+  private playDrumHit(t: number, hit: DrumHit, gain: number, bus: TrackBus): void {
     switch (hit) {
       case 'K':
         this.playKick(t, gain, bus);
         break;
       case 'S':
-        this.playSnare(t, gain, bus);
+        this.playSnare(t, gain, bus.drums);
         break;
       case 'H':
-        this.playHat(t, gain * 0.45, 0.045, bus);
+        this.playHat(t, gain * 0.42, 0.04, bus.hats);
         break;
       case 'O':
-        this.playHat(t, gain * 0.55, 0.16, bus);
+        this.playHat(t, gain * 0.5, 0.2, bus.hats);
         break;
       case 'T':
-        this.playTom(t, gain * 0.85, bus);
+        this.playTom(t, gain * 0.85, bus.drums);
         break;
       case 'X':
         this.playKick(t, gain, bus);
-        this.playHat(t, gain * 0.4, 0.045, bus);
+        this.playHat(t, gain * 0.36, 0.04, bus.hats);
         break;
       case 'B':
         this.playKick(t, gain, bus);
-        this.playSnare(t, gain * 0.9, bus);
+        this.playSnare(t, gain * 0.9, bus.drums);
         break;
       case 'C':
         this.playKick(t, gain, bus);
-        this.playCrash(t, gain * 0.65, bus);
+        this.playCrash(t, gain * 0.55, bus.hats);
         break;
       case 'R':
-        this.playRimshot(t, gain * 0.65, bus);
+        this.playRimshot(t, gain * 0.65, bus.drums);
         break;
       case 'G':
         this.playKick(t, gain * 0.85, bus);
-        this.playBellGong(t, gain * 0.52, bus);
+        this.playBellGong(t, gain * 0.5, bus.drums);
         break;
       default:
         break;
     }
   }
 
-  private playKick(t: number, gain: number, bus: GainNode): void {
-    const osc = this.ctx.createOscillator();
-    const env = this.ctx.createGain();
+  private playKick(t: number, gain: number, bus: TrackBus): void {
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(145, t);
-    osc.frequency.exponentialRampToValueAtTime(42, t + 0.085);
-
-    env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(gain * 0.9, t + 0.003);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + 0.125);
-
+    osc.frequency.setValueAtTime(168, t);
+    osc.frequency.exponentialRampToValueAtTime(48, t + 0.09);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(gain * 0.95, t + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
     osc.connect(env);
-    env.connect(bus);
+    env.connect(bus.drums);
+    const group: NoteGroup = { pending: 0, nodes: [osc, env] };
+    this.trackSource(group, osc);
     osc.start(t);
-    osc.stop(t + 0.14);
+    osc.stop(t + 0.26);
+
+    // Beater click for definition on small speakers
+    this.playNoise(t, 'bandpass', 3200, 0.9, 0.012, gain * 0.22, bus.drums);
+
+    // Sidechain "pump" on harmony/counter/bass for that indie-synth groove
+    const depth = bus.profile.pumpDepth;
+    if (depth > 0) {
+      bus.pump.gain.setTargetAtTime(1 - depth, t, 0.008);
+      bus.pump.gain.setTargetAtTime(1, t + 0.05, 0.075);
+    }
   }
 
-  private playSnare(t: number, gain: number, bus: GainNode): void {
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'highpass';
-    filter.frequency.setValueAtTime(1450, t);
-
-    const env = this.ctx.createGain();
-    env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(gain * 0.62, t + 0.003);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + 0.11);
-
-    src.connect(filter);
-    filter.connect(env);
-    env.connect(bus);
-    src.start(t, 0, 0.13);
-
-    const body = this.ctx.createOscillator();
-    const bodyEnv = this.ctx.createGain();
+  private playSnare(t: number, gain: number, dest: AudioNode): void {
+    this.playNoise(t, 'bandpass', 1900, 0.75, 0.15, gain * 0.5, dest);
+    this.playNoise(t, 'highpass', 5200, 0.7, 0.07, gain * 0.2, dest);
+    const ctx = this.ctx;
+    const body = ctx.createOscillator();
+    const env = ctx.createGain();
     body.type = 'triangle';
-    body.frequency.setValueAtTime(210, t);
-    body.frequency.exponentialRampToValueAtTime(115, t + 0.06);
-    bodyEnv.gain.setValueAtTime(0.001, t);
-    bodyEnv.gain.linearRampToValueAtTime(gain * 0.34, t + 0.003);
-    bodyEnv.gain.exponentialRampToValueAtTime(0.0008, t + 0.075);
-
-    body.connect(bodyEnv);
-    bodyEnv.connect(bus);
+    body.frequency.setValueAtTime(196, t);
+    body.frequency.exponentialRampToValueAtTime(138, t + 0.06);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(gain * 0.32, t + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
+    body.connect(env);
+    env.connect(dest);
+    const group: NoteGroup = { pending: 0, nodes: [body, env] };
+    this.trackSource(group, body);
     body.start(t);
-    body.stop(t + 0.09);
+    body.stop(t + 0.1);
   }
 
-  private playHat(t: number, gain: number, dur: number, bus: GainNode): void {
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'highpass';
-    filter.frequency.setValueAtTime(6200, t);
-
-    const env = this.ctx.createGain();
-    env.gain.setValueAtTime(0.0008, t);
-    env.gain.linearRampToValueAtTime(gain * 0.52, t + 0.002);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + dur);
-
-    src.connect(filter);
-    filter.connect(env);
-    env.connect(bus);
-    src.start(t, 0, dur + 0.02);
+  private playHat(t: number, gain: number, dur: number, dest: AudioNode): void {
+    // Light humanized velocity keeps 16th hats from sounding machine-gun fatiguing
+    const vel = 0.82 + Math.random() * 0.18;
+    this.playNoise(t, 'highpass', 7600, 0.7, dur, gain * 0.5 * vel, dest);
   }
 
-  private playCrash(t: number, gain: number, bus: GainNode): void {
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(4800, t);
-    filter.Q.value = 0.7;
-
-    const env = this.ctx.createGain();
-    env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(gain * 0.65, t + 0.004);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + 0.42);
-
-    src.connect(filter);
-    filter.connect(env);
-    env.connect(bus);
-    src.start(t, 0, 0.46);
+  private playCrash(t: number, gain: number, dest: AudioNode): void {
+    this.playNoise(t, 'highpass', 4800, 0.6, 0.9, gain * 0.45, dest);
+    this.playNoise(t, 'bandpass', 7200, 0.8, 0.5, gain * 0.22, dest);
   }
 
-  private playRimshot(t: number, gain: number, bus: GainNode): void {
-    const osc = this.ctx.createOscillator();
-    const env = this.ctx.createGain();
+  private playRimshot(t: number, gain: number, dest: AudioNode): void {
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(920, t);
-    osc.frequency.exponentialRampToValueAtTime(420, t + 0.025);
-
-    env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(gain * 0.6, t + 0.002);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + 0.036);
-
+    osc.frequency.setValueAtTime(1700, t);
+    osc.frequency.exponentialRampToValueAtTime(820, t + 0.02);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(gain * 0.5, t + 0.001);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
     osc.connect(env);
-    env.connect(bus);
+    env.connect(dest);
+    const group: NoteGroup = { pending: 0, nodes: [osc, env] };
+    this.trackSource(group, osc);
     osc.start(t);
     osc.stop(t + 0.05);
+    this.playNoise(t, 'bandpass', 3000, 2.5, 0.02, gain * 0.3, dest);
   }
 
-  private playBellGong(t: number, gain: number, bus: GainNode): void {
+  private playBellGong(t: number, gain: number, dest: AudioNode): void {
     const partials: Array<[number, number, number]> = [
-      [220, 0.42, 0.46],
-      [330, 0.24, 0.38],
-      [587.33, 0.18, 0.32],
+      [220, 0.42, 0.7],
+      [330.7, 0.22, 0.55],
+      [587.33, 0.16, 0.42],
+      [783.99, 0.08, 0.3],
     ];
     for (const [freq, amp, dur] of partials) {
       const osc = this.ctx.createOscillator();
       const env = this.ctx.createGain();
-      osc.type = 'triangle';
+      osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, t);
-      env.gain.setValueAtTime(0.0008, t);
-      env.gain.linearRampToValueAtTime(gain * amp, t + 0.005);
-      env.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+      env.gain.setValueAtTime(0, t);
+      env.gain.linearRampToValueAtTime(gain * amp, t + 0.004);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
       osc.connect(env);
-      env.connect(bus);
+      env.connect(dest);
+      const group: NoteGroup = { pending: 0, nodes: [osc, env] };
+      this.trackSource(group, osc);
       osc.start(t);
       osc.stop(t + dur + 0.02);
     }
   }
 
-  private playTom(t: number, gain: number, bus: GainNode): void {
-    const osc = this.ctx.createOscillator();
-    const env = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(195, t);
-    osc.frequency.exponentialRampToValueAtTime(86, t + 0.11);
-
-    env.gain.setValueAtTime(0.001, t);
-    env.gain.linearRampToValueAtTime(gain * 0.72, t + 0.004);
-    env.gain.exponentialRampToValueAtTime(0.0008, t + 0.13);
-
+  private playTom(t: number, gain: number, dest: AudioNode): void {
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(190, t);
+    osc.frequency.exponentialRampToValueAtTime(92, t + 0.14);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(gain * 0.72, t + 0.003);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
     osc.connect(env);
-    env.connect(bus);
+    env.connect(dest);
+    const group: NoteGroup = { pending: 0, nodes: [osc, env] };
+    this.trackSource(group, osc);
     osc.start(t);
-    osc.stop(t + 0.15);
+    osc.stop(t + 0.2);
+  }
+
+  private playNoise(
+    t: number,
+    type: BiquadFilterType,
+    hz: number,
+    q: number,
+    dur: number,
+    gain: number,
+    dest: AudioNode,
+  ): void {
+    const ctx = this.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.setValueAtTime(hz, t);
+    filter.Q.value = q;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t + 0.001);
+    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(dest);
+    const group: NoteGroup = { pending: 0, nodes: [src, filter, env] };
+    this.trackSource(group, src);
+    const maxOffset = Math.max(0, this.noiseBuffer.duration - dur - 0.03);
+    src.start(t, Math.random() * maxOffset, dur + 0.02);
+  }
+
+  // ==========================================================================
+  // NODE LIFECYCLE
+  // ==========================================================================
+
+  private trackSource(group: NoteGroup, src: AudioScheduledSourceNode): void {
+    group.pending++;
+    this.liveSources++;
+    let ended = false;
+    src.onended = () => {
+      if (ended) return;
+      ended = true;
+      this.liveSources = Math.max(0, this.liveSources - 1);
+      group.pending--;
+      if (group.pending <= 0) this.disconnectAll(group.nodes);
+    };
+  }
+
+  private disconnectAll(nodes: readonly AudioNode[]): void {
+    for (const n of nodes) {
+      try {
+        n.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    }
   }
 
   private createDrumNoiseBuffer(durationSec: number): AudioBuffer {

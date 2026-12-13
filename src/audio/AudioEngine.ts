@@ -1,13 +1,19 @@
 /**
- * KRUNKEDBONK — Web Audio Engine, Spam-Filtered Mixer, Adaptive Biome OST & Boombox Engine (Wave 2)
+ * KRUNKEDBONK — Web Audio Engine, Spam-Filtered Mixer, Adaptive Biome OST & Boombox Engine
+ * (Sprint 4 "BONK!" Juice Pass)
  *
  * Implements IAudioEngine (src/contracts/index.ts):
  * - Safe browser autoplay unlock on first user gesture; graceful no-op in headless Node.
  * - Dual-mode playback: plays decoded clips from IAssetPack when available, seamlessly
  *   falling back to ProceduralSynth & procedural step-sequencer tracks with zero latency.
- * - AudioSpamFilter micro-cooldowns & polyphony caps + master DynamicsCompressorNode limiter
- *   + separate Master / Music / SFX / Mute / Duck gain nodes.
- * - Continuous movement & ambient loop modulation (`slide_loop`, `rail_grind_loop`, `desert_wind`).
+ * - Master dynamics bus:
+ *     SFX:   sfxGain -> rumble HPF -> SFX bus compressor --\
+ *     Music: duck -> musicGain -> warmth LPF ---------------+-> mix -> glue comp -> brickwall
+ *            limiter -> transparent soft clip -> master -> mute -> destination
+ * - AudioSpamFilter micro-cooldowns + per-cue / per-category / global polyphony caps, plus the
+ *   synth's hard live-source ceiling, so 100+ enemy swarms never clip or spike CPU.
+ * - Continuous loops (slide w/ biome surface, rail grind, desert wind, charge hum) that are
+ *   fully stopped + disconnected on pause / death / menu.
  * - Adaptive biome/tier/boss music switching via `setMusicContext(mapId, tier, state)` with full
  *   Boombox override support (`setBoomboxTrack(trackId)` + 18-track `getAvailableBoomboxTracks()`).
  */
@@ -21,7 +27,7 @@ import {
   type RenderSettings,
   type SimEvent,
 } from '../contracts/index';
-import { ProceduralSynth } from './ProceduralSynth';
+import { ProceduralSynth, type ChargeHumKind, type SlideSurface } from './ProceduralSynth';
 import {
   AudioSpamFilter,
   BOOMBOX_TRACK_LIST,
@@ -52,6 +58,54 @@ export interface MusicContextSnapshot {
   readonly state: MusicState;
 }
 
+export interface AudioMixSettings {
+  readonly audioMaster: number;
+  readonly audioSfx: number;
+  readonly audioMusic: number;
+  readonly audioMuted: boolean;
+}
+
+export interface AudioDiagnostics {
+  readonly contextState: AudioContextState | 'none';
+  readonly unlocked: boolean;
+  readonly liveSfxSources: number;
+  readonly liveMusicSources: number;
+  readonly liveCustomOneShots: number;
+  readonly activeLoops: readonly string[];
+  readonly activeTrackId: MusicTrackId | null;
+  readonly sequencerTrackId: MusicTrackId | null;
+  readonly droppedByCeiling: number;
+}
+
+/** Max simultaneous Custom Pack one-shot buffer sources before low-priority cues are shed. */
+const MAX_CUSTOM_ONE_SHOTS = 48;
+
+function slideSurfaceForMap(mapId: MapId): SlideSurface {
+  switch (mapId) {
+    case 'Desert':
+      return 'sand';
+    case 'Graveyard':
+    case 'FinalBossMap':
+      return 'stone';
+    default:
+      return 'gravel';
+  }
+}
+
+/** Transparent below ~-3 dBFS, then a smooth tanh knee that can never exceed full scale. */
+function createMasterSoftClipCurve(samples: number): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(samples * Float32Array.BYTES_PER_ELEMENT));
+  const knee = 0.7;
+  const room = 1 - knee;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const ax = Math.abs(x);
+    const y = ax <= knee ? ax : knee + room * Math.tanh((ax - knee) / room);
+    curve[i] = Math.sign(x) * y;
+  }
+  return curve;
+}
+
 type AudioContextConstructor = new () => AudioContext;
 
 function resolveAudioContextCtor(): AudioContextConstructor | null {
@@ -77,7 +131,11 @@ function clamp01(value: number): number {
 
 export class AudioEngine implements IAudioEngine {
   private ctx: AudioContext | null = null;
+  /** Final brickwall limiter on the master bus */
   private compressor: DynamicsCompressorNode | null = null;
+  /** Every permanent bus node, for clean teardown on dispose */
+  private readonly busNodes: AudioNode[] = [];
+  private liveCustomOneShots = 0;
   private masterGain: GainNode | null = null;
   private muteGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
@@ -129,8 +187,10 @@ export class AudioEngine implements IAudioEngine {
   private desertWindIntensity = 0;
   private desertWindManualOverride: number | null = null;
 
-  // Shrine continuous charge ramp throttle
-  private lastShrineStep = -1;
+  // Shrine / pylon / lamp continuous charge hum + quarter-step tick chimes
+  private chargeProgress: number | null = null;
+  private chargeKind: ChargeHumKind = 'shrine';
+  private lastChargeStep = -1;
 
   // ==========================================================================
   // LIFECYCLE (IAudioEngine)
@@ -160,8 +220,10 @@ export class AudioEngine implements IAudioEngine {
       this.detachGestureUnlockListeners();
       this.applyMixGains(false);
       this.syncActiveMusicTrack(true);
+      this.synth?.setSlideSurface(slideSurfaceForMap(this.currentMapId));
       this.synth?.setContinuousMovement(this.moveSpeed, this.moveSliding, this.moveGrinding);
       this.synth?.setDesertWind(this.desertWindIntensity);
+      this.synth?.setChargeHum(this.chargeProgress, this.chargeKind);
     };
 
     if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
@@ -186,7 +248,7 @@ export class AudioEngine implements IAudioEngine {
     this.settings.audioMaster = clamp01(settings.audioMaster);
     this.settings.audioSfx = clamp01(settings.audioSfx);
     this.settings.audioMusic = clamp01(settings.audioMusic);
-    this.settings.audioMuted = Boolean(settings.audioMuted);
+    this.settings.audioMuted = settings.audioMuted === true;
 
     if (typeof settings.boomboxTrack === 'string') {
       this.setBoomboxTrack(settings.boomboxTrack);
@@ -281,19 +343,64 @@ export class AudioEngine implements IAudioEngine {
   }
 
   /**
-   * Optional helper for smooth ChargeShrine ramp audio when standing inside a shrine ring.
-   * Pass `null` when not charging a shrine.
+   * Back-compat helper for ChargeShrine ring audio. Pass `null` when not charging.
    */
   public setShrineChargeProgress(progress: number | null): void {
-    if (progress === null || !Number.isFinite(progress) || progress <= 0 || progress >= 1) {
-      this.lastShrineStep = -1;
+    this.setChargeProgress(progress, 'shrine');
+  }
+
+  /**
+   * Continuous ascending tension hum for Charge Shrines, Boss Pylons and Darkness Lamps.
+   * `progress` in `[0, 1)`; `null` (or `>= 1`) releases the hum. Completion stingers are
+   * fired separately by their events (`shrine_complete`, `pylon_charged`, `lamp_lit`).
+   * Soft tick chimes mark every 25% so the player can "hear" the charge filling.
+   */
+  public setChargeProgress(progress: number | null, kind: ChargeHumKind = 'shrine'): void {
+    const active =
+      progress !== null && Number.isFinite(progress) && progress > 0 && progress < 1;
+    const next = active ? progress : null;
+    if (next === null) {
+      this.lastChargeStep = -1;
+    } else {
+      if (kind !== this.chargeKind) this.lastChargeStep = -1;
+      const step = Math.min(4, Math.floor(next * 4));
+      if (step !== this.lastChargeStep) {
+        if (this.lastChargeStep >= 0 && step > this.lastChargeStep) {
+          this.playSfx('shrine_charge', { streak: step * 2.5, intensity: 0.75 + step * 0.05 });
+        }
+        this.lastChargeStep = step;
+      }
+    }
+    const changed = next !== this.chargeProgress || kind !== this.chargeKind;
+    this.chargeProgress = next;
+    this.chargeKind = kind;
+    if (!changed || this.disposed || !this.synth || !this.ctx || this.ctx.state !== 'running') {
       return;
     }
-    const step = Math.min(10, Math.floor(progress * 10));
-    if (step !== this.lastShrineStep) {
-      this.lastShrineStep = step;
-      this.playSfx('shrine_charge', { streak: step, intensity: 0.8 + step * 0.03 });
-    }
+    this.synth.setChargeHum(next, kind);
+  }
+
+  public getChargeProgress(): number | null {
+    return this.chargeProgress;
+  }
+
+  public getMixSettings(): AudioMixSettings {
+    return { ...this.settings };
+  }
+
+  /** Live node/voice telemetry for tests, the debug drawer and smoke checks. */
+  public getDiagnostics(): AudioDiagnostics {
+    return {
+      contextState: this.ctx ? this.ctx.state : 'none',
+      unlocked: this.isUnlocked(),
+      liveSfxSources: this.synth?.getLiveSourceCount() ?? 0,
+      liveMusicSources: this.sequencer?.getLiveSourceCount() ?? 0,
+      liveCustomOneShots: this.liveCustomOneShots,
+      activeLoops: this.synth?.getActiveLoopIds() ?? [],
+      activeTrackId: this.activeTrackId,
+      sequencerTrackId: this.sequencer?.getCurrentTrackId() ?? null,
+      droppedByCeiling: this.synth?.getDroppedByCeilingCount() ?? 0,
+    };
   }
 
   // ==========================================================================
@@ -317,6 +424,9 @@ export class AudioEngine implements IAudioEngine {
     }
 
     this.musicState = state;
+    if (!this.disposed && this.synth && this.ctx && this.ctx.state === 'running') {
+      this.synth.setSlideSurface(slideSurfaceForMap(mapId));
+    }
     this.syncAmbientDesertWind();
     this.syncActiveMusicTrack(false);
   }
@@ -384,7 +494,8 @@ export class AudioEngine implements IAudioEngine {
 
   public update(_dtSec: number): void {
     if (this.disposed) return;
-    if (this.ctx && this.ctx.state === 'running' && this.sequencer && !this.customMusicSource) {
+    // tick() also garbage-collects faded-out track buses; it no-ops while stopped.
+    if (this.ctx && this.ctx.state === 'running' && this.sequencer) {
       this.sequencer.tick();
     }
   }
@@ -401,6 +512,15 @@ export class AudioEngine implements IAudioEngine {
 
     this.synth?.dispose();
     this.synth = null;
+
+    for (const node of this.busNodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    }
+    this.busNodes.length = 0;
 
     this.spamFilter.reset();
     this.decodedCache.clear();
@@ -436,28 +556,88 @@ export class AudioEngine implements IAudioEngine {
 
     try {
       const ctx = new Ctor();
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -10;
-      compressor.knee.value = 12;
-      compressor.ratio.value = 8;
-      compressor.attack.value = 0.003;
-      compressor.release.value = 0.14;
 
+      // --- SFX sub-bus: volume -> rumble HPF -> fast bus compressor (horde glue) ---
+      const sfxGain = ctx.createGain();
+      const sfxRumbleCut = ctx.createBiquadFilter();
+      sfxRumbleCut.type = 'highpass';
+      sfxRumbleCut.frequency.value = 32;
+      sfxRumbleCut.Q.value = 0.7;
+      const sfxBusComp = ctx.createDynamicsCompressor();
+      sfxBusComp.threshold.value = -16;
+      sfxBusComp.knee.value = 10;
+      sfxBusComp.ratio.value = 4;
+      sfxBusComp.attack.value = 0.002;
+      sfxBusComp.release.value = 0.12;
+      const sfxTrim = ctx.createGain();
+      sfxTrim.gain.value = 1.15;
+
+      // --- Music sub-bus: duck -> volume -> gentle warmth LPF ---
+      const musicDuckGain = ctx.createGain();
+      const musicGain = ctx.createGain();
+      const musicWarmth = ctx.createBiquadFilter();
+      musicWarmth.type = 'lowpass';
+      musicWarmth.frequency.value = 12000;
+      musicWarmth.Q.value = 0.5;
+      const musicTrim = ctx.createGain();
+      musicTrim.gain.value = 0.9;
+
+      // --- Master: glue comp -> brickwall limiter -> soft clip -> master -> mute ---
+      const mix = ctx.createGain();
+      const glue = ctx.createDynamicsCompressor();
+      glue.threshold.value = -18;
+      glue.knee.value = 18;
+      glue.ratio.value = 2.5;
+      glue.attack.value = 0.008;
+      glue.release.value = 0.22;
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -3;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.09;
+      const softClip = ctx.createWaveShaper();
+      softClip.curve = createMasterSoftClipCurve(2048);
+      softClip.oversample = '2x';
       const masterGain = ctx.createGain();
       const muteGain = ctx.createGain();
-      const sfxGain = ctx.createGain();
-      const musicGain = ctx.createGain();
-      const musicDuckGain = ctx.createGain();
 
-      sfxGain.connect(compressor);
+      sfxGain.connect(sfxRumbleCut);
+      sfxRumbleCut.connect(sfxBusComp);
+      sfxBusComp.connect(sfxTrim);
+      sfxTrim.connect(mix);
+
       musicDuckGain.connect(musicGain);
-      musicGain.connect(compressor);
-      compressor.connect(masterGain);
+      musicGain.connect(musicWarmth);
+      musicWarmth.connect(musicTrim);
+      musicTrim.connect(mix);
+
+      mix.connect(glue);
+      glue.connect(limiter);
+      limiter.connect(softClip);
+      softClip.connect(masterGain);
       masterGain.connect(muteGain);
       muteGain.connect(ctx.destination);
 
+      this.busNodes.push(
+        sfxGain,
+        sfxRumbleCut,
+        sfxBusComp,
+        sfxTrim,
+        musicDuckGain,
+        musicGain,
+        musicWarmth,
+        musicTrim,
+        mix,
+        glue,
+        limiter,
+        softClip,
+        masterGain,
+        muteGain,
+      );
+
       this.ctx = ctx;
-      this.compressor = compressor;
+      this.compressor = limiter;
       this.masterGain = masterGain;
       this.muteGain = muteGain;
       this.sfxGain = sfxGain;
@@ -544,6 +724,13 @@ export class AudioEngine implements IAudioEngine {
         break;
       case 'player_rail_detach':
         this.setContinuousMovement(this.moveSpeed, this.moveSliding, false);
+        break;
+      case 'player_death':
+        this.moveSliding = false;
+        this.moveGrinding = false;
+        this.chargeProgress = null;
+        this.lastChargeStep = -1;
+        this.synth?.stopContinuousLoops();
         break;
       case 'portal_activated':
         this.setMusicContext(event.targetMapId, event.targetTier, 'explore');
@@ -638,9 +825,13 @@ export class AudioEngine implements IAudioEngine {
     if (customUrl) {
       const cached = this.decodedCache.get(customUrl);
       if (cached) {
+        if (this.liveCustomOneShots >= MAX_CUSTOM_ONE_SHOTS && def.priority < 8) {
+          return;
+        }
         const jitter =
           def.pitchJitter > 0 ? 1 + (Math.random() * 2 - 1) * def.pitchJitter : 1;
-        const xpScale = req.cueId === 'xp' ? Math.pow(1.045, Math.min(14, streak)) : 1;
+        // Custom clips climb the same pentatonic-ish ladder (~2 semitones per rung)
+        const xpScale = req.cueId === 'xp' ? Math.pow(1.122, Math.min(12, streak)) : 1;
         const rate = (req.pitchScale ?? 1.0) * jitter * xpScale;
         this.playCustomBufferOneShot(cached, finalGain, rate);
         return;
@@ -656,6 +847,7 @@ export class AudioEngine implements IAudioEngine {
       streak,
       debuff: req.debuff,
       intensity,
+      variant: req.variant,
     });
   }
 
@@ -807,6 +999,19 @@ export class AudioEngine implements IAudioEngine {
 
     src.connect(env);
     env.connect(this.sfxGain);
+    this.liveCustomOneShots++;
+    let ended = false;
+    src.onended = () => {
+      if (ended) return;
+      ended = true;
+      this.liveCustomOneShots = Math.max(0, this.liveCustomOneShots - 1);
+      try {
+        src.disconnect();
+        env.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    };
     src.start(now);
   }
 
@@ -832,6 +1037,20 @@ export class AudioEngine implements IAudioEngine {
 
     src.connect(gainNode);
     gainNode.connect(this.musicDuckGain);
+    // Non-looping stingers end on their own: release refs + disconnect cleanly
+    src.onended = () => {
+      try {
+        src.disconnect();
+        gainNode.disconnect();
+      } catch {
+        // Already disconnected
+      }
+      if (this.customMusicSource === src) {
+        this.customMusicSource = null;
+        this.customMusicGain = null;
+        this.activeCustomTrackId = null;
+      }
+    };
     src.start(now);
 
     this.customMusicSource = src;
@@ -849,6 +1068,14 @@ export class AudioEngine implements IAudioEngine {
     if (!src || !gainNode || !this.ctx || this.ctx.state === 'closed') return;
     const now = this.ctx.currentTime;
     const dur = Math.max(0.02, fadeSec);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        gainNode.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    };
     try {
       gainNode.gain.cancelScheduledValues(now);
       gainNode.gain.setValueAtTime(gainNode.gain.value, now);
