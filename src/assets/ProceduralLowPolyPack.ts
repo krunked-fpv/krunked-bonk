@@ -493,7 +493,10 @@ export type PropKind =
   | 'dead_tree'
   | 'iron_fence'
   | 'crypt_arch'
-  | 'citadel_pillar';
+  | 'citadel_pillar'
+  | 'citadel_arch'
+  | 'woodland_arch'
+  | 'waylight';
 
 // ============================================================================
 // MAIN PROCEDURAL PACK CLASS (IMPLEMENTS IAssetPack)
@@ -957,7 +960,9 @@ export class ProceduralLowPolyPack implements IAssetPack {
       vertexColors: true,
       emissive: 0x3b186e,
       emissiveIntensity: 0.3,
-      rimStrength: 0.65,
+      rimStrength: 0.92,
+      rimThreshold: 0.28,
+      rimPower: 1.8,
       rimColor: 0x80faff,
     });
     const eyeMat = createMkToonMaterial({
@@ -970,10 +975,12 @@ export class ProceduralLowPolyPack implements IAssetPack {
     toonMaterials.push(ghostMat, eyeMat);
     extraMaterials.push(outlineMat);
 
-    const add = (p: THREE.Object3D, parts: readonly ColoredPartSpec[]) =>
-      attachOutlinedParts(p, parts, ghostMat, outlineMat, outlines, geometriesToDispose);
+    const add = (p: THREE.Object3D, parts: readonly ColoredPartSpec[]) => {
+      const mesh = attachOutlinedParts(p, parts, ghostMat, outlineMat, outlines, geometriesToDispose);
+      this.boostGlowColors(mesh.geometry, [[0x5fe8f5, 2.6], [0x739cff, 1.75]]);
+    };
 
-    // Sprint 3A sculpt: tattered two-layer royal robe, ermine mantle, iron chain draped across the
+    // Pleated mantle, ermine collar, iron chain draped across the
     // chest, giant skull with jaw/teeth & deep sockets, spectral beard wisps (see StylizedCreatureParts).
     const bobParts = bigBobRigParts();
     add(root, bobParts.body);
@@ -1034,8 +1041,8 @@ export class ProceduralLowPolyPack implements IAssetPack {
     const OBS2 = 0x2c2340;
     const GOLD = 0xf2b33d;
     const GOLD_D = 0xa8742a;
-    const CRIM = 0x8a1a2e;
-    const CRIM_D = 0x5c1020;
+    const CRIM = 0xcd1835;
+    const CRIM_D = 0x751327;
     const GRIP = 0x2a1c14;
     // HDR glow keys (boosted after merge so they read as emissive under the toon lighting)
     const RUNE = 0xff7a1e;
@@ -1052,7 +1059,7 @@ export class ProceduralLowPolyPack implements IAssetPack {
       emissiveIntensity: 0.22,
       rimStrength: 0.55,
       rimColor: 0xffc65a,
-      gloss: 0.62,
+      gloss: 0.25,
     });
     const coreMat = createMkToonMaterial({
       color: 0xffb04a,
@@ -1137,7 +1144,9 @@ export class ProceduralLowPolyPack implements IAssetPack {
     // --- Broad layered cathedral pauldrons w/ gold rims, spikes & rune gems ---
     for (const sx of [-1, 1]) {
       body.push(
-        dodec(0.78, OBS2, [sx * 1.6, 4.42, 0], undefined, [1.15, 0.85, 1.0]),
+        extrudePolyPart([[-0.5,0],[0.83,-0.38],[1.42,0.88],[0.78,0.46],[0.79,1.06],[0.27,0.54],[-0.46,0.42]],
+          0.49, 0.056, GOLD_D, [sx*1.52,4.28,-0.2], [0,sx < 0 ? Math.PI : 0,0]),
+        dodec(0.84, OBS2, [sx * 1.6, 4.42, 0], undefined, [1.15, 0.85, 1.0]),
         box(1.32, 0.16, 1.24, OBS, [sx * 1.78, 4.0, 0], [0, 0, sx * -0.45]),
         box(1.36, 0.06, 1.28, GOLD, [sx * 1.8, 3.92, 0], [0, 0, sx * -0.45]),
         box(1.2, 0.14, 1.12, OBS, [sx * 1.98, 3.72, 0], [0, 0, sx * -0.62]),
@@ -1156,30 +1165,25 @@ export class ProceduralLowPolyPack implements IAssetPack {
       box(0.24, 0.1, 0.07, EYE, [-0.15, 5.42, 0.64], [0, 0, -0.22]),
       box(0.24, 0.1, 0.07, EYE, [0.15, 5.42, 0.64], [0, 0, 0.22]),
       box(0.08, 0.5, 1.0, GOLD_D, [0, 6.02, -0.06]),
-      cone(0.17, 1.2, 5, GOLD, [-0.55, 6.0, -0.18], [-0.6, 0, 0.55]),
-      cone(0.17, 1.2, 5, GOLD, [0.55, 6.0, -0.18], [-0.6, 0, -0.55]),
+      ...[-1,1].map(s => extrudePolyPart([[0,0],[0.28,0.04],[0.82,0.67],[0.67,1.46],[0.51,0.8],[0,0.42]],
+        0.17, 0.035, GOLD, [s*0.36,5.47,-0.08], [-0.22,s < 0 ? Math.PI : 0,0])),
     );
     // --- Tattered sovereign cape (jagged strips) on a gold mantle bar ---
     body.push(box(2.0, 0.16, 0.22, GOLD, [0, 4.32, -0.74]));
-    const capeStrips: Array<[number, number, number]> = [
-      [-0.8, 3.45, CRIM_D],
-      [-0.4, 3.9, CRIM],
-      [0.0, 3.6, CRIM_D],
-      [0.4, 3.95, CRIM],
-      [0.8, 3.3, CRIM_D],
-    ];
-    for (let i = 0; i < capeStrips.length; i++) {
-      const [cx, cl, cc] = capeStrips[i]!;
-      const tilt = 0.12;
-      const cy = 4.25 - cl * 0.5;
-      const cz = -0.8 - cl * 0.5 * Math.sin(tilt);
-      const by = 4.25 - cl;
-      const bz = -0.8 - cl * Math.sin(tilt);
+    // Flared folds with a gold embroidered edge and a split, wind-torn hem.
+    for (let k = -3; k <= 3; k++) {
+      const drop = 3.13 + Math.cos(k * 3.8) * 0.42;
+      const dx = k * 0.22;
+      const fold: V3 = [k*0.31, 4.29, -0.82];
+      const tilt: V3 = [0.27 + (k % 2 === 0 ? 0.09 : 0), 0, 0];
       body.push(
-        box(0.42, cl, 0.07, cc, [cx, cy, cz], [tilt, 0, (i % 2 === 0 ? 1 : -1) * 0.03]),
-        cone(0.21, 0.42, 3, cc, [cx + (i % 2 === 0 ? 0.06 : -0.06), by - 0.18, bz], [Math.PI + tilt, 0, 0], [1, 1, 0.3]),
-      );
+        extrudePolyPart([[-0.17,0],[0.17,0],[dx+0.29,-drop],[dx+0.16,-drop+0.08],
+          [dx+0.07,-drop-0.5],[dx-0.29,-drop+0.04]],0.08,0.014,k % 2 === 0 ? CRIM : 0x97122f,fold,tilt),
+        extrudePolyPart([[dx-0.28,-drop+0.36],[dx+0.27,-drop+0.28],[dx+0.27,-drop+0.16],
+          [dx-0.28,-drop+0.24]],0.13,0,GOLD,fold,tilt));
     }
+    body.push(octa(0.47,GOLD,[0,3.38,-1.22],[0.36,0,0],[1,1.6,0.32]),
+      octa(0.26,RUNE,[0,3.38,-1.36],[0.36,0,0],[1,1.8,0.32]));
     add(root, body);
 
     // --- Floating segmented crown: 8 gold blade-prongs + band segments w/ gaps + rune gems ---
@@ -1200,7 +1204,11 @@ export class ProceduralLowPolyPack implements IAssetPack {
     add(crownGroup, crownParts);
     // Unoutlined molten halo ring + orbiting rune shards (pure glow, keeps the crown silhouette crisp)
     const haloGeo = mergeColoredParts([
-      torus(0.86, 0.04, 3, 28, 0xffffff, [0, -0.12, 0], [Math.PI * 0.5, 0, 0]),
+      ...Array.from({ length: 12 }, (_, i) => {
+        const a = i * Math.PI / 6;
+        return octa(0.09, 0xffffff, [1.48*Math.sin(a),-0.16,1.48*Math.cos(a)], [0,a,0], [1, i%3 ? 1.5 : 3,1]);
+      }),
+      torus(1.48, 0.032, 3, 36, 0xffffff, [0, -0.12, 0], [Math.PI * 0.5, 0, 0]),
       octa(0.09, 0xffffff, [0, 0.32, 0], undefined, [1, 2.2, 1]),
       octa(0.07, 0xffffff, [1.02, -0.1, 0], undefined, [1, 2.0, 1]),
       octa(0.07, 0xffffff, [-1.02, -0.1, 0], undefined, [1, 2.0, 1]),
@@ -1241,9 +1249,12 @@ export class ProceduralLowPolyPack implements IAssetPack {
       octa(0.13, GOLD, at(-0.44)),
       box(1.0, 0.16, 0.24, GOLD, at(0.42), [0.55, 0, 0]),
       octa(0.1, RUNE, at(0.42), [0.55, 0, 0], [1, 1, 2.2]),
-      box(0.5, 4.0, 0.12, OBS, at(2.5), [0.55, 0, 0]),
-      box(0.13, 3.6, 0.16, RUNE, at(2.45), [0.55, 0, 0]),
-      cone(0.36, 0.75, 4, OBS, at(4.86), [0.55, Math.PI * 0.25, 0], [1, 1, 0.32]),
+      extrudePolyPart([[-0.16,0],[-0.5,0.52],[-0.32,0.58],[-0.31,3.65],[0,4.86],[0.31,3.65],
+        [0.32,0.58],[0.5,0.52],[0.16,0]],0.105,0.028,OBS,at(0.44),[0.55,0,0]),
+      ...[-1,1].map(s => extrudePolyPart([[0.08,0],[0.54,0],[0.92,0.68],[0.48,0.35],[0.23,0.43]],
+        0.23,0.035,GOLD,at(0.38),[0.55,s < 0 ? Math.PI : 0,0])),
+      box(0.145, 3.86, 0.22, RUNE, at(2.52), [0.55, 0, 0]),
+      ...[1.12,1.75,2.38].map(t => octa(0.22,CORE,at(t),[0.55,0,0],[1,1.38,1.08])),
     ]);
 
     // --- Toggleable invulnerable pylon Energy Barrier (Fresnel hex-rune shader carries the look) ---
@@ -1534,6 +1545,60 @@ export class ProceduralLowPolyPack implements IAssetPack {
         ], 'shrine_rune', 0.088, { uvScale: [4.2, 2.6] });
         break;
 
+      case 'waylight':
+        pair = makePair([
+          cyl(0.32, 0.55, 1.36, 6, 0x687c72, [0, 0.68, 0]),
+          cyl(0.51, 0.36, 0.24, 6, 0x513931, [0, 1.4, 0]),
+          octa(0.34, 0x63ffca, [0, 1.96, 0], undefined, [1, 1.55, 1]),
+          cone(0.53, 0.48, 6, 0x316753, [0, 2.6, 0]),
+          cone(0.12, 0.48, 4, 0xffc947, [0, 2.94, 0]),
+          ...[-1, 1].map(s => cyl(0.06, 0.08, 1, 4, 0xb68a42, [s * 0.37, 1.98, 0])),
+          ...[-1, 1].map(s => octa(0.16, 0x63ffca, [0, 0.92, s * 0.39], undefined, [1, 2, 0.6])),
+        ], 'shrine_rune', 0.044);
+        this.boostGlowColors(pair.geometry, [[0x63ffca, 6]]);
+        break;
+      case 'woodland_arch':
+      case 'citadel_arch': {
+        // Two halves of a fractured pointed arch with a deep reveal and alternating flutes.
+        const grove = kind === 'woodland_arch';
+        const stone = grove ? 0x99a29b : 0x514968;
+        const trim = grove ? 0x647975 : 0xc48a45;
+        const parts: ColoredPartSpec[] = [];
+        for (const side of [-1, 1]) {
+          const x = side * 3.25;
+          const shaft = lathePart([[1.25, -0.3], [1.18, 0.65], [0.92, 1.1], [0.76, 5.1], [1.04, 5.52]], 16, stone, [x, 0, 0]);
+          const pos = shaft.geo.getAttribute('position');
+          // Pinch the two shaft vertices in odd radial slices. Both seam copies stay full width.
+          for (let slice = 1; slice < 16; slice += 2) {
+            for (let j = slice * 5 + 2; j <= slice * 5 + 3; j++) {
+              pos.setXYZ(j, pos.getX(j) * 0.78, pos.getY(j), pos.getZ(j) * 0.78);
+            }
+          }
+          parts.push(shaft,
+            cyl(1.12, 1.21, 0.24, 8, trim, [x, 1.04, 0]),
+            cyl(1.22, 1.03, 0.38, 8, trim, [x, 5.45, 0]),
+            extrudePolyPart([[2.35,5.62],[4.38,5.62],[4.14,6.32],[3.66,6.15],[3.12,7.48],
+              [2.4,7.93],[2.64,7.2],[2.16,7.31],[1.88,6.68]], 1.63, 0.07, stone, [0,0,0], [0,side < 0 ? Math.PI : 0,0]),
+            extrudePolyPart([[1.82,6.76],[2.05,7.4],[2.46,7.33],[2.27,8.02],[0.23,9.66],
+              [0.46,8.92],[0.04,8.72],[0.12,8.09]], 1.52, 0.065, stone, [0,0,0], [0,side < 0 ? Math.PI : 0,0]),
+            octa(0.51, trim, [x, 6.08, 0.88], undefined, [0.74, 1.32, 0.4]),
+          );
+          if (grove) {
+            parts.push(ico(0.92, 0x89bc46, [x, 6.62, 0.28], undefined, [1.4,0.56,1]),
+              cone(0.36, 2.4, 5, 0x477338, [x + 0.35, 5.34, 0.98], [Math.PI,0,0.1]));
+          } else {
+            parts.push(cone(0.64, side < 0 ? 4.3 : 2.75, 5, stone, [x * 1.14, 7.26, 0]),
+              cyl(0.82, 0.31, 0.74, 7, trim, [x, 3.26, 1.28]),
+              octa(0.62, 0xff7123, [x, 4.19, 1.28], [0,0,0.18], [1,2.1,1]),
+              octa(0.37, 0xffde61, [x, 4.1, 1.65], [0,0,-0.26], [1,2.6,1]));
+          }
+        }
+        parts.push(octa(0.88, trim, [0, 8.92, 0], undefined, [0.65,1.48,1.32]));
+        pair = makePair(parts, grove ? 'terrain_cliff' : 'citadel_obsidian', 0.076);
+        if (!grove) this.boostGlowColors(pair.geometry, [[0xff7123, 7], [0xffde61, 6]]);
+        break;
+      }
+
       case 'castle_wall':
         // Ruined ivy-draped medieval stone fortress curtain wall segment with broken battlements!
         pair = makePair([
@@ -1563,6 +1628,8 @@ export class ProceduralLowPolyPack implements IAssetPack {
       case 'sandstone_arch':
         // MONUMENTAL CURVED DESERT SANDSTONE ROCK ARCH spanning dramatically over dunes!
         pair = makePair([
+          { geo: createCraggySpireGeometry(2.7, 8.2, 12, 0.34), color: 0xb86a40, pos: [-10.4,-0.45,0.4] },
+          { geo: createCraggySpireGeometry(2.35, 6.2, 7, 0.24), color: 0xc77946, pos: [9.8,-0.2,0.8] },
           { geo: createSandstoneArchGeometry(17.5, 11.8, 2.55, 13), color: 0xe8c48e, pos: [0, 0.0, 0] },
           { geo: createCraggySpireGeometry(3.4, 4.6, 29, 0.62), color: 0xd9ae75, pos: [-8.4, -0.6, 0.3] },
           { geo: createCraggySpireGeometry(3.2, 4.2, 41, 0.64), color: 0xd9ae75, pos: [8.4, -0.6, -0.2] },
@@ -1570,26 +1637,27 @@ export class ProceduralLowPolyPack implements IAssetPack {
         break;
 
       case 'desert_ruin':
-        // HALF-BURIED TILTED DESERT ADOBE HOUSE RUIN sinking organically into sand dunes!
+        // A shattered sun temple. The short column ends in a chipped stone spur.
         pair = makePair([
-          // Main weathered flat-roofed sandstone adobe structure tilted into the dune
-          box(7.2, 3.8, 4.8, 0xdcb480, [0, 1.35, 0], [0.14, 0.08, -0.18]),
-          // Raised roof parapet rim
-          box(7.4, 0.48, 0.48, 0xcfa36d, [0, 3.22, 2.15], [0.14, 0.08, -0.18]),
-          box(7.4, 0.48, 0.48, 0xcfa36d, [0, 3.22, -2.15], [0.14, 0.08, -0.18]),
-          box(0.48, 0.48, 4.6, 0xcfa36d, [-3.4, 3.22, 0], [0.14, 0.08, -0.18]),
-          box(0.48, 0.48, 4.6, 0xcfa36d, [3.4, 3.22, 0], [0.14, 0.08, -0.18]),
-          // Recessed dark doorway & square desert ventilation windows!
-          box(1.15, 1.85, 0.24, 0x3b281c, [-1.4, 0.92, 2.38], [0.14, 0.08, -0.18]),
-          box(0.76, 0.76, 0.24, 0x3b281c, [0.85, 1.78, 2.38], [0.14, 0.08, -0.18]),
-          box(0.76, 0.76, 0.24, 0x3b281c, [2.25, 1.54, 2.38], [0.14, 0.08, -0.18]),
-          box(0.24, 0.72, 0.72, 0x3b281c, [3.58, 1.48, 0.25], [0.14, 0.08, -0.18]),
-        ], 'desert_sandstone', 0.072, { uvScale: [2.2, 1.4] });
+          ...[-1,1].flatMap(s => {
+            const y = s < 0 ? 5.6 : 2.78;
+            return [
+              lathePart([[1.26,-0.52],[1.12,0.65],[0.87,0.92],[0.69,y],[1.02,y+0.36],[0.01,y+0.36]], 9, 0xe5ad68, [s*2.45,0,0]),
+              cyl(0.87,0.87,0.24,9,0x337e89,[s*2.45,y-0.25,0]),
+              cyl(1.12,1.16,0.17,9,0xa65c34,[s*2.45,0.64,0]),
+            ];
+          }),
+          extrudePolyPart([[-3.7,5.96],[0.26,5.96],[0.53,6.35],[0.1,6.28],[0.8,7.1],[-3.92,7.1]],1.98,0.1,0xe5b579),
+          { geo: createCraggySpireGeometry(0.86, 1.12, 5, 0.46), color: 0xc4874a, pos: [2.45,3,0] },
+          cyl(0.82,0.94,3.4,8,0xce8d48,[0.32,0.48,1.17],[0,0.18,1.38]),
+        ], 'desert_sandstone', 0.072);
         break;
 
       case 'boulder':
         // Clean faceted weathered grey low-poly boulder cluster!
         pair = makePair([
+          ico(1.34, 0x85b546, [-0.28, 1.48, 0.1], [0.16, 0.4, -0.16], [1.17,0.4,1.1]),
+          ico(0.77, 0x557d35, [1.04, 0.94, 0.72], [0,0,0.1], [1,0.46,0.92]),
           dodec(1.55, 0x9aa3ab, [0, 0.72, 0], [0.12, 0.4, -0.08], [1.28, 0.78, 1.15]),
           dodec(0.98, 0x828c94, [1.15, 0.46, 0.58], [-0.1, 1.1, 0.14], [1.12, 0.72, 1.05]),
         ], 'terrain_cliff', 0.056);
@@ -1613,6 +1681,8 @@ export class ProceduralLowPolyPack implements IAssetPack {
           box(1.24, 0.22, 1.24, 0x2688d9, [0, 4.95, 0]),
           box(1.30, 0.12, 1.30, 0xffd23f, [0, 5.14, 0]),
           cone(0.59, 1.28, 4, 0xffd23f, [0, 6.95, 0], [0, Math.PI * 0.25, 0]),
+          ...[1.9,2.75,3.55].map(y => octa(0.23, 0x214867, [0,y,0.64-y*0.043], undefined, [1,1.42,0.38])),
+          ico(0.95, 0xb96b3c, [-0.68,0.46,0.38], undefined,[1,1.45,1]),
           octa(0.32, 0x5cf7ff, [0, 7.95, 0]),
         ], 'desert_sandstone', 0.074, { emissiveHex: 0x1ca8d9, emissiveIntensity: 0.28, gloss: 0.45 });
         break;
@@ -1646,7 +1716,10 @@ export class ProceduralLowPolyPack implements IAssetPack {
           lathePart([[0.25, 0], [0.24, 1.28], [0.12, 1.48]], 7, 0x5c8744, [-1.1, 2.35, 0]),
           cyl(0.24, 0.28, 1.05, 7, 0x4b7537, [0.58, 1.72, 0], [0, 0, -1.25]),
           lathePart([[0.24, 0], [0.22, 1.15], [0.10, 1.35]], 7, 0x5c8744, [1.02, 1.88, 0]),
-          octa(0.24, 0xe8647c, [0, 4.32, 0]),
+          octa(0.27, 0xff5471, [0, 4.28, 0]),
+          octa(0.16, 0xffcf42, [-1.1,3.9,0]),
+          ...[-1,1].map(s => cone(0.13,0.42,5,0xe43c76,[s*0.19,4.28,0],[0,0,-s*0.72])),
+          ...[-1,1].map(s => cyl(0.06,0.08,3.45,4,0x97bd52,[s*0.26,1.9,0.33])),
         ], 'desert_cactus', 0.058);
         break;
 
@@ -1748,6 +1821,8 @@ export class ProceduralLowPolyPack implements IAssetPack {
           ),
           cyl(1.42, 1.48, 0.28, 8, 0xd49c3b, [0, 1.05, 0]),
           cyl(1.38, 1.24, 0.34, 8, 0xd49c3b, [0, 8.85, 0]),
+          ...[-1,1].map(s => cone(0.54, 5.42, 5, 0x594968, [s*1.14, 8.76, 0], [0,0,-s*0.14])),
+          ...[-1,1].map(s => octa(0.38, 0xff7123, [0,6.42,s*0.96], undefined, [1,3.5,0.5])),
           // Sculpted flaming brazier chalice top!
           lathePart([[0.45, 9.35], [0.95, 9.95], [0.65, 10.65], [0.05, 11.45]], 6, 0xff5a1f),
           octa(0.55, 0xffe066, [0, 10.25, 0], undefined, [0.9, 1.4, 0.9]),
@@ -1755,6 +1830,7 @@ export class ProceduralLowPolyPack implements IAssetPack {
         break;
     }
 
+    if (kind === 'citadel_pillar') this.boostGlowColors(pair.geometry, [[0xff7123, 7], [0xff5a1f, 8], [0xffe066, 6]]);
     this.propCache.set(kind, pair);
     return pair;
   }
@@ -2554,7 +2630,11 @@ export class ProceduralLowPolyPack implements IAssetPack {
     let pair: LowPolyGeometryPair;
     switch (kind) {
       case 'gem':
-        pair = makePair([octa(0.32, 0xffffff, undefined, undefined, [0.85, 1.38, 0.85])], 'character_palette', 0.035, {
+        pair = makePair([
+          octa(0.32, 0xffffff, undefined, undefined, [0.85, 1.38, 0.85]),
+          octa(0.046, 0xffffff, [0.23,0.32,0], undefined, [3,0.73,0.73]),
+          octa(0.046, 0xffffff, [0.23,0.32,0], undefined, [0.73,4,0.73]),
+        ], 'character_palette', 0.035, {
           emissiveHex: 0x38f2ff,
           emissiveIntensity: 0.35,
           gloss: 0.7,

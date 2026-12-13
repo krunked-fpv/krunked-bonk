@@ -98,13 +98,13 @@ const part = (geo: THREE.BufferGeometry, color: number, pos?: V3, rot?: V3, scal
 function flower(color: number, x: number, z: number, h: number): ColoredPartSpec[] {
   return [
     part(new THREE.CylinderGeometry(0.012, 0.016, h, 3), 0x3f7a35, [x, h * 0.5, z]),
-    part(new THREE.OctahedronGeometry(0.075, 0), color, [x, h + 0.01, z], [0, 0.4, 0], [1.25, 0.42, 1.25]),
-    part(new THREE.OctahedronGeometry(0.03, 0), 0xffe066, [x, h + 0.04, z]),
+    part(new THREE.OctahedronGeometry(0.098, 0), color, [x, h + 0.01, z], [0, 0.4, 0], [1.24, 0.57, 1.24]),
+    part(new THREE.OctahedronGeometry(0.042, 0), 0xffc235, [x, h + 0.065, z]),
   ];
 }
 
 function pebble(color: number, x: number, z: number, s: number, rotY = 0): ColoredPartSpec {
-  return part(new THREE.DodecahedronGeometry(s, 0), color, [x, s * 0.35, z], [0.3, rotY, 0.2], [1.2, 0.55, 0.95]);
+  return part(new THREE.IcosahedronGeometry(s, 0), color, [x, s * 0.35, z], [0.3, rotY, 0.2], [1.2, 0.55, 0.95]);
 }
 
 /**
@@ -115,8 +115,8 @@ export function createScatterClusterGeometry(mapId: MapId, tier: MapTier, varian
   if (mapId === 'Forest') {
     if (variant === 0) {
       const petals =
-        tier === 2 ? [0xb9a6ff, 0x8fd3ff, 0xf2f0ff] : tier === 3 ? [0xff9a5c, 0xffd36b, 0xf2e2c8] : [0xfff7e6, 0xffd23f, 0xff8fb8];
-      parts.push(...flower(petals[0]!, 0, 0, 0.32), ...flower(petals[1]!, 0.22, 0.12, 0.24), ...flower(petals[2]!, -0.16, 0.2, 0.28));
+        tier === 2 ? [0xb9a6ff, 0x8fd3ff, 0xf2f0ff] : tier === 3 ? [0xff9a5c, 0xffd36b, 0xf2e2c8] : [0xfff7e6, 0xffd23f, 0xf37ea4];
+      parts.push(...flower(petals[0]!, 0, 0, 0.32), ...flower(petals[1]!, 0.23, 0.12, 0.46), ...flower(petals[2]!, -0.16, 0.2, 0.28));
       // Chunky toadstool
       parts.push(
         part(new THREE.CylinderGeometry(0.035, 0.05, 0.16, 5), 0xf2e8d0, [0.12, 0.08, -0.22]),

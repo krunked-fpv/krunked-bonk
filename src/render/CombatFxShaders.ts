@@ -115,10 +115,10 @@ export function createEnergyBarrierMaterial(
         float band = exp(-pow((y01 - scanPos) * 11.0, 2.0));
         float ripple = 0.5 + 0.5 * sin(dot(d, vec3(0.6, 0.8, 0.2)) * 18.0 - uTime * 3.2);
 
-        float alpha = 0.03
+        float alpha = 0.018
           + fres * 0.5
           + rimCore * 0.28
-          + line * (0.045 + fres * 0.34) * (0.75 + 0.25 * ripple)
+          + line * (0.095 + fres * 0.45) * (0.75 + 0.25 * ripple)
           + band * (0.05 + line * 0.25)
           + cellPulse * 0.06
           + uHitFlash * (0.12 + fres * 0.3);
@@ -128,6 +128,7 @@ export function createEnergyBarrierMaterial(
 
         vec3 col = mix(uColor, uRimColor, clamp(fres * 1.4 + line * 0.35, 0.0, 1.0));
         col += uRimColor * (line * 0.45 + band * 0.25 + cellPulse * 0.35);
+        col = mix(col, vec3(1.4, 0.87, 0.26), rimCore);
         col *= 1.0 + rimCore * 0.7 + uHitFlash * 0.6;
         gl_FragColor = vec4(col, alpha);
         #include <fog_fragment>
@@ -432,13 +433,13 @@ export function createTetherBeamMaterial(
         float core = smoothstep(0.86, 0.97, ndv);
         float glow = pow(ndv, 2.4);
         float along = vUv.y * vLen;
-        float packets = smoothstep(0.72, 1.0, sin(along * 0.42 - uTime * uFlowSpeed));
+        float packets = smoothstep(0.81, 0.94, sin(along * 0.68 - uTime * uFlowSpeed));
         float shimmer = 0.85 + 0.15 * sin(along * 2.3 - uTime * 17.0);
         float endFade = smoothstep(0.0, 0.035, vUv.y) * (1.0 - smoothstep(0.965, 1.0, vUv.y));
         // Kept just under the HDR bloom threshold (~1.0): the post bloom otherwise smears a long beam
         // into a screen-wide haze. Readability comes from the crisp core + packets, not from bloom.
         vec3 hotCore = mix(uColor, vec3(1.0, 0.97, 0.9), 0.5) * 1.02;
-        vec3 col = mix(uColor * (0.78 + packets * 0.22), hotCore, core);
+        vec3 col = mix(uColor * (0.78 + packets * 0.22), hotCore, max(core, packets * 0.72));
         // Fade out when the beam sweeps right past the camera so it never fills the screen
         float nearFade = 0.12 + 0.88 * smoothstep(4.0, 22.0, vCamDist);
         float alpha = (glow * 0.4 * shimmer + core * 0.85 + packets * glow * 0.4) * endFade * nearFade * uOpacity;

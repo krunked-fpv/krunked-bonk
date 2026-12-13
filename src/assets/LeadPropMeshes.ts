@@ -101,9 +101,9 @@ export function buildPineTreeParts(): ColoredPartSpec[] {
   ];
   for (let i = 0; i < tiers.length; i++) {
     const t = tiers[i]!;
-    const { top, under } = createPineTier(t.r, t.h, t.pts, t.droop, 31 + i * 17);
+    const { top, under } = createPineTier(t.r * (i % 2 ? 1.04 : 1.16), t.h, t.pts, t.droop * 1.24, 31 + i * 17);
     const rot: [number, number, number] = [0, i * 0.47, 0];
-    const pos: [number, number, number] = [(i % 2) * 0.04 - 0.02, t.y, ((i + 1) % 2) * 0.04 - 0.02];
+    const pos: [number, number, number] = [Math.sin(i * 2) * 0.17, t.y, Math.cos(i * 2) * 0.15];
     parts.push({ geo: top, color: t.top, pos, rot });
     parts.push({ geo: under, color: t.under, pos, rot });
   }
@@ -114,7 +114,7 @@ export function buildPineTreeParts(): ColoredPartSpec[] {
 
 /** Faceted leaf lobe: lobed icosahedron, gently domed (not pancaked), chunky facets for crisp cel bands. */
 function createLeafLobe(radius: number, seed: number): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(radius, 1);
+  const geo = new THREE.IcosahedronGeometry(radius, radius < 1.15 ? 0 : 1);
   const pos = geo.getAttribute('position');
   const uv = geo.getAttribute('uv');
   const v = new THREE.Vector3();
@@ -151,11 +151,13 @@ export function buildOakTreeParts(): ColoredPartSpec[] {
   const lobes: Array<[number, number, number, number, number]> = [
     // x, y, z, radius, vertex tint (cool/inner lower lobes -> sunlit crown)
     [0.0, 5.6, 0.0, 1.7, 0xc6d3ba],
-    [-1.3, 5.0, 0.5, 1.3, 0xb5c4a8],
-    [1.35, 5.15, -0.45, 1.32, 0xbfcdb1],
+    [-1.65, 4.84, 0.58, 1.5, 0x8fae9e],
+    [1.63, 5.24, -0.45, 1.56, 0xa9c7a0],
     [0.3, 4.95, 1.3, 1.25, 0xb2c2a6],
     [-0.38, 5.1, -1.3, 1.25, 0xbac9ad],
-    [0.15, 7.0, 0.1, 1.25, 0xeef4e2],
+    [0.36, 7.05, 0.1, 1.48, 0xfffac1],
+    [-1.78, 6.1, 0.34, 1.08, 0xd7e490],
+    [2.12, 5.98, -0.1, 1.1, 0xe7f2be],
     [-0.8, 6.45, -0.55, 1.08, 0xe0e9d3],
     [0.85, 6.4, 0.7, 1.05, 0xe6eed9],
   ];

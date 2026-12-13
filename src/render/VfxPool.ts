@@ -129,8 +129,8 @@ export class VfxPool {
   constructor() {
     this.rootGroup.name = 'VfxPoolRoot';
 
-    // Chunky low-poly cube puff / spark particle (renders crisp square dust puffs AND kinetic hit sparks!)
-    this.cubeGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+    // Faceted dust puffs stretch into tapered sparks along their velocity.
+    this.cubeGeo = new THREE.OctahedronGeometry(0.19);
     this.cubeMat = createMkToonMaterial({
       color: 0xffffff,
       emissive: 0x4a4a4a,
@@ -143,7 +143,7 @@ export class VfxPool {
     this.cubeMesh.count = 0;
     this.cubeMesh.frustumCulled = false;
     this.cubeOutlineGeo = createSmoothOutlineGeometry(this.cubeGeo);
-    this.cubeOutlineMat = createOutlineMaterial(0.018, 0x0b0d14);
+    this.cubeOutlineMat = createOutlineMaterial(0.027, 0x0b0d14);
     this.cubeOutlineMesh = new THREE.InstancedMesh(this.cubeOutlineGeo, this.cubeOutlineMat, CUBE_CAPACITY);
     this.cubeOutlineMesh.count = 0;
     this.cubeOutlineMesh.frustumCulled = false;
@@ -491,7 +491,7 @@ export class VfxPool {
     const p: PlayerState = state.player;
     const hSpeed = Math.hypot(p.vel.x, p.vel.z);
 
-    // 0. Iconic crisp white pixel-square footstep dust puffs behind the sprinting player!
+    // 0. Footstep dust behind the sprinting player.
     if (p.grounded && hSpeed > 3.2 && !p.isSliding && p.railId === null) {
       this.footstepEmitAccum += dtSec * Math.min(18, 6 + hSpeed * 0.72);
       while (this.footstepEmitAccum >= 1) {
@@ -518,21 +518,23 @@ export class VfxPool {
 
     // 1. Slide dust & golden speed spark trail
     if (p.isSliding && hSpeed > 5.0) {
-      this.slideEmitAccum += dtSec * (hSpeed > 15 ? 48 : 26);
+      const downhill = Math.min(1, Math.max(0, -p.vel.y * 0.16));
+      this.slideEmitAccum += dtSec * ((hSpeed > 15 ? 50 : 26) + downhill * 28);
       while (this.slideEmitAccum >= 1) {
         this.slideEmitAccum -= 1;
         const isFast = hSpeed > 14;
+        const lateral = (this.fastRand() < 0.5 ? -1 : 1) * (2.4 + downhill) / hSpeed;
         const dustCol = state.mapId === 'Desert' ? 0xffe09c : state.mapId === 'Graveyard' ? 0xb8a3e6 : 0xd8f0cf;
         this.spawnCube(
           p.pos.x + (this.fastRand() - 0.5) * 0.65,
           p.pos.y + 0.18,
           p.pos.z + (this.fastRand() - 0.5) * 0.65,
-          -p.vel.x * 0.22 + (this.fastRand() - 0.5) * 2.4,
-          1.4 + this.fastRand() * 2.2,
-          -p.vel.z * 0.22 + (this.fastRand() - 0.5) * 2.4,
-          isFast && this.fastRand() > 0.4 ? 0xffd84d : dustCol,
-          isFast ? 0.68 : 0.55,
-          0.34,
+          -p.vel.x * 0.09 + p.vel.z * lateral,
+          1.25 + this.fastRand() * (1.8 + downhill * 1.4),
+          -p.vel.z * 0.09 - p.vel.x * lateral,
+          isFast && this.fastRand() > 0.82 ? 0xffd84d : dustCol,
+          (isFast ? 1.05 : 0.65) + downhill * 0.42,
+          0.43,
           -8.0,
         );
       }
@@ -542,7 +544,7 @@ export class VfxPool {
 
     // 2. Rail grind spark shower
     if (p.railId !== null) {
-      this.grindEmitAccum += dtSec * 65;
+      this.grindEmitAccum += dtSec * Math.min(112, 60 + hSpeed * 2.3);
       while (this.grindEmitAccum >= 1) {
         this.grindEmitAccum -= 1;
         this.spawnCube(
@@ -552,7 +554,7 @@ export class VfxPool {
           -p.vel.x * 0.35 + (this.fastRand() - 0.5) * 4.5,
           2.2 + this.fastRand() * 3.8,
           -p.vel.z * 0.35 + (this.fastRand() - 0.5) * 4.5,
-          this.fastRand() > 0.45 ? 0xffe45e : 0x5cf7ff,
+          this.fastRand() > 0.3 ? 0xffcb48 : 0xfff5e2,
           0.52,
           0.3,
           -14.0,
@@ -750,10 +752,10 @@ export class VfxPool {
         // High-speed combat sparks stretch slightly along velocity vector
         this._velDir.set(vx / spd, vy / spd, vz / spd);
         this._quat.setFromUnitVectors(this._yAxis, this._velDir);
-        const stretch = Math.min(2.1, 0.95 + spd * 0.08);
+        const stretch = Math.min(3.8, 0.75 + spd * 0.23);
         this._scale.set(sc * 0.78, sc * stretch, sc * 0.78);
       } else {
-        // Gentle tumbling chunky pixel-square footstep dust puffs!
+        // Let slower puffs tumble as they settle.
         const rx = (this.cRot[i3] = this.cRot[i3]! + 3.8 * dt);
         const ry = (this.cRot[i3 + 1] = this.cRot[i3 + 1]! + 3.2 * dt);
         const rz = (this.cRot[i3 + 2] = this.cRot[i3 + 2]! + 2.6 * dt);
@@ -766,6 +768,7 @@ export class VfxPool {
       this.cubeOutlineMesh.setMatrixAt(activeCubes, this._mat);
 
       this._col.setRGB(this.cColor[i3]!, this.cColor[i3 + 1]!, this.cColor[i3 + 2]!);
+      if (spd > 5) this._col.multiplyScalar(1.0 + 1.75 * t * t);
       this.cubeMesh.setColorAt(activeCubes, this._col);
       activeCubes++;
     }

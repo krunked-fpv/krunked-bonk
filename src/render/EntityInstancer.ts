@@ -17,6 +17,7 @@
 import * as THREE from 'three';
 import {
   DARKNESS_LAMP_CHARGE_DURATION_SEC,
+  INTERACTABLE_KINDS,
   type AreaEffectState,
   type MapId,
   type CameraMode,
@@ -155,15 +156,10 @@ interface AreaEffectVisualSlot {
   slashMat: THREE.ShaderMaterial;
 }
 
-interface InteractableSlot {
-  id: number;
+interface InteractableBatch extends OutlinedInstancedPool {
   kind: InteractableKind;
   variant: InteractableVariant;
   used: boolean;
-  mesh: THREE.Mesh;
-  outline: THREE.Mesh;
-  mainMat: THREE.ShaderMaterial;
-  outlineMat: THREE.ShaderMaterial;
 }
 
 /** Single rune charge-ring disc (shrines & crypt pressure plates). */
@@ -241,12 +237,11 @@ export class EntityInstancer {
   private diceSpinBoost = 0;
 
   // 4 Dedicated Articulated Boss Rigs
-  private entBossRig: ArticulatedBossRig | null = null;
-  private entBossTier = 0;
-  private pharaohBossRig: ArticulatedBossRig | null = null;
-  private pharaohBossTier = 0;
-  private bigBobRig: ArticulatedBossRig | null = null;
-  private finalBossRig: ArticulatedBossRig | null = null;
+  private readonly entRigs: ArticulatedBossRig[];
+  private readonly pharaohRigs: ArticulatedBossRig[];
+  private readonly bigBobRig: ArticulatedBossRig;
+  private readonly finalBossRig: ArticulatedBossRig;
+  private readonly bossRigs: ArticulatedBossRig[];
 
   // Instanced Pools + flat iteration arrays (ZERO iterator allocations in hot loops!)
   private readonly enemyPools = new Map<string, OutlinedInstancedPool>();
@@ -262,9 +257,8 @@ export class EntityInstancer {
   private readonly areaGeometries: THREE.BufferGeometry[] = [];
   private hazardFx!: HazardFxPools;
 
-  // Interactable slots (Map for O(1) lookup + flat array for ZERO-alloc iteration!)
-  private readonly interactableSlots = new Map<number, InteractableSlot>();
-  private readonly interactableSlotList: InteractableSlot[] = [];
+  private readonly interactableBatches: InteractableBatch[] = [];
+  private readonly interactableBounds = new THREE.Sphere();
   private readonly shrineRings: ShrineRingSlot[] = [];
   private readonly shrineRingGeometries: THREE.BufferGeometry[] = [];
 
@@ -290,7 +284,6 @@ export class EntityInstancer {
   private readonly hitFlashIds: number[] = [];
   private readonly prevEnemyById = new Map<number, EnemyState>();
   private readonly prevProjById = new Map<number, { x: number; y: number; z: number }>();
-  private readonly activeInteractableIds = new Set<number>();
 
   // Cached FinalBoss world position for pylon beam linking (ZERO allocations!)
   private finalBossWorldPos = new THREE.Vector3(0, 3.5, 0);
@@ -326,7 +319,7 @@ export class EntityInstancer {
     this.entityShadowMat = new THREE.MeshBasicMaterial({
       map: getSoftContactShadowTexture(),
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.7,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -342,11 +335,22 @@ export class EntityInstancer {
     this.entityShadowMesh.renderOrder = 1;
     this.rootGroup.add(this.entityShadowMesh);
 
+    // Include off-biome debug spawns and tier changes without building a rig mid-fight.
+    this.entRigs = [1, 2, 3].map(tier => assets.builtIn.buildEntBossRig(tier));
+    this.pharaohRigs = [1, 2, 3].map(tier => assets.builtIn.buildPharaohBossRig(tier));
+    this.bigBobRig = assets.builtIn.buildBigBobRig();
+    this.finalBossRig = assets.builtIn.buildFinalBossRig();
+    this.bossRigs = [...this.entRigs, ...this.pharaohRigs, this.bigBobRig, this.finalBossRig];
+    for (const rig of this.bossRigs) {
+      rig.root.visible = false;
+      this.rootGroup.add(rig.root);
+    }
     this.initEnemyPools();
     this.initProjectilePools();
     this.initPickupPools();
     this.initAreaEffectPool();
     this.initShrineRingPool();
+    this.initInteractableBatches();
     this.initBossPortal();
     this.initPylonPool();
     this.initDarknessLampPool();
@@ -684,6 +688,39 @@ export class EntityInstancer {
     };
   }
 
+  private initInteractableBatches(): void {
+    const variants: Partial<Record<InteractableKind, InteractableVariant[]>> = {
+      Pot: ['normal', 'pumpkin', 'tumbleweed'],
+      ChargeShrine: ['normal', 'golden'],
+      Chest: ['normal', 'free', 'evil', 'ghost', 'golden', 'monke_cage'],
+      BossSpawner: ['normal', 'crypt_altar'],
+    };
+    for (const kind of INTERACTABLE_KINDS) {
+      for (const variant of variants[kind] ?? ['normal']) {
+        for (const used of [false, true]) {
+          if (used && kind === 'Pot') continue;
+          const pair = this.assets.builtIn.getInteractableGeometryPair(kind, variant, used);
+          const mainMat = createMkToonMaterial({
+            color: 0xffffff, map: this.assets.getTexture(pair.textureKey),
+            mapStrength: 0.48, vertexColors: true, rimStrength: 0.4,
+            emissive: pair.emissiveHex ?? 0, emissiveIntensity: pair.emissiveIntensity ?? 0,
+            gloss: pair.gloss ?? 0.2,
+          });
+          const outlineMat = createOutlineMaterial(pair.outlineThickness, 0x0b0d14);
+          const capacity = 128;
+          const main = new THREE.InstancedMesh(pair.geometry, mainMat, capacity);
+          const outline = new THREE.InstancedMesh(pair.outlineGeometry, outlineMat, capacity);
+          outline.instanceMatrix = main.instanceMatrix;
+          main.frustumCulled = outline.frustumCulled = false;
+          main.visible = outline.visible = false;
+          if (!pair.geometry.boundingSphere) pair.geometry.computeBoundingSphere();
+          this.rootGroup.add(main, outline);
+          this.interactableBatches.push({ kind, variant, used, main, outline, mainMat, outlineMat, capacity, count: 0 });
+        }
+      }
+    }
+  }
+
   private initShrineRingPool(): void {
     const discGeo = new THREE.CircleGeometry(1.0, 48);
     discGeo.rotateX(-Math.PI * 0.5);
@@ -781,6 +818,8 @@ export class EntityInstancer {
         { geo: new THREE.BoxGeometry(0.07, 0.55, 0.04), color: 0xffffff, pos: [sa * d2, 1.75, ca * d2], rot: [0, a, 0] },
       );
     }
+    crystalParts.push({ geo: new THREE.TorusGeometry(0.89, 0.035, 4, 12), color: 0xffffff,
+      pos: [0,6.3,0], rot: [1.22,0,0.2] });
     const crystalGeo = mergeColoredParts(crystalParts);
     this.pylonGeometries.push(ringGeo, beamGeo, holoBladeGeo, holoRingGeo, holoGuardGeo, crystalGeo);
 
@@ -949,6 +988,10 @@ export class EntityInstancer {
       const pair = this.assets.builtIn.getEnemyGeometryPair(arch);
       setMkToonTexture(pool.mainMat, this.assets.getTexture(pair.textureKey));
     }
+    for (const batch of this.interactableBatches) {
+      const pair = this.assets.builtIn.getInteractableGeometryPair(batch.kind, batch.variant, batch.used);
+      setMkToonTexture(batch.mainMat, this.assets.getTexture(pair.textureKey));
+    }
     if (this.portalVortexMat) {
       setMkToonTexture(this.portalVortexMat, this.assets.getTexture('portal_swirl'));
     }
@@ -980,6 +1023,7 @@ export class EntityInstancer {
     dtSec: number,
     timeSec: number,
     cameraMode: CameraMode,
+    frustum?: THREE.Frustum,
   ): void {
     const dt = Math.min(0.05, Math.max(0, dtSec));
 
@@ -1005,7 +1049,7 @@ export class EntityInstancer {
     this.syncPickups(currState, timeSec);
     this.syncProjectiles(prevState, currState, interpAlpha, timeSec);
     this.syncAreaEffects(currState, timeSec);
-    this.syncInteractables(currState, timeSec);
+    this.syncInteractables(currState, timeSec, frustum);
     this.syncBossPortalPylonsAndLamps(currState, dt, timeSec);
 
     this.entityShadowMesh.count = this.entityShadowCount;
@@ -1039,7 +1083,7 @@ export class EntityInstancer {
     }
     this.playerRig = this.assets.builtIn.buildCharacterRig(characterId, skinId, hatId);
     // Per-rig pose blend state (allocated once per rig build; mutated in place by syncPlayer).
-    this.playerRig.root.userData.heroPose = { phase: 0, run: 0, air: 0, slide: 0, rail: 0, lean: 0, land: 0, wasAir: 0 };
+    this.playerRig.root.userData.heroPose = { phase: 0, run: 0, air: 0, slide: 0, rail: 0, lean: 0, land: 0, wasAir: 0, airTime: 0 };
     this.playerRigChar = characterId;
     this.playerRigSkin = skinId;
     this.playerRigHat = hatId;
@@ -1089,6 +1133,7 @@ export class EntityInstancer {
       lean: number;
       land: number;
       wasAir: number;
+      airTime: number;
     };
     const fdt = Math.min(0.1, Math.max(0, dt));
     const kPose = 1 - Math.exp(-fdt * 12);
@@ -1101,6 +1146,7 @@ export class EntityInstancer {
     ps.run += (Math.min(1, hSpeed / 7) - ps.run) * (1 - Math.exp(-fdt * 8));
     if (ps.wasAir > 0.5 && !airborne && p1.grounded) ps.land = 1;
     ps.wasAir = airborne ? 1 : 0;
+    ps.airTime = airborne ? ps.airTime + fdt : 0;
     ps.land = Math.max(0, ps.land - fdt * 5);
     // Integrated gait phase (no phase pops when speed changes)
     ps.phase += fdt * Math.min(17, 7 + hSpeed * 0.75) * (moving ? 1 : 0.25);
@@ -1161,11 +1207,13 @@ export class EntityInstancer {
       hX = -bRx * 0.5 + 0.04;
       hZ = -bRz * 0.5;
       if (rig.boardPivot) {
-        rig.boardPivot.position.y = hover ? 0.16 + floatOffset : 0;
+        // A single kickflip after takeoff. Return to wheels down on rail contact.
+        const flip = hover ? 0 : Math.min(1, ps.airTime * 2.8);
+        rig.boardPivot.position.y = hover ? 0.16 + floatOffset : 0.29 * Math.sin(flip * Math.PI);
         rig.boardPivot.rotation.set(
           ps.air * (up * -0.16 + dn * 0.08) + (hover ? Math.sin(timeSec * 5.2) * 0.04 : 0) - ps.slide * 0.08,
           ps.rail * (hover ? 0.42 : 0.35),
-          -carve * (hover ? 0.38 : 0.22) + (hover ? Math.sin(timeSec * 3.7) * 0.03 : 0),
+          Math.PI * 2 * flip * flip * (3 - 2 * flip) - carve * (hover ? 0.52 : 0.32) + (hover ? Math.sin(timeSec * 3.7) * 0.03 : 0),
         );
         if (!hover) {
           this.wheelAngle += hSpeed * fdt * 4.5;
@@ -1289,10 +1337,14 @@ export class EntityInstancer {
 
     // Character-specific signature animations across all 21 fighters!
     if (rig.tailPivot) {
-      rig.tailPivot.rotation.y = Math.sin(timeSec * (moving ? 11.5 : 4.2)) * (moving ? 0.42 : 0.22);
+      rig.tailPivot.rotation.y = 0.57 + ps.lean * 0.38 + Math.sin(timeSec * (moving ? 11.5 : 4.2)) * (moving ? 0.42 : 0.22);
       rig.tailPivot.rotation.x = 0.1 - ps.slide * 0.45 + ps.air * (dn * 0.4 - up * 0.2) + r * 0.25;
     }
     if (rig.capePivot) {
+      if (rig.characterId === 'Fox') {
+        rig.capePivot.rotation.z = 0.84 + Math.sin(timeSec * 6.3) * 0.18 - ps.lean * 0.42;
+        rig.capePivot.rotation.y = -0.34 - r * 0.28;
+      }
       const speedBillow = Math.min(0.85, hSpeed * 0.048);
       rig.capePivot.rotation.x =
         0.12 + speedBillow + Math.sin(timeSec * 9.0) * (0.06 + speedBillow * 0.18) + ps.air * (dn * 0.55 + up * 0.1) + ps.slide * 0.3;
@@ -1366,6 +1418,7 @@ export class EntityInstancer {
       rig.root.rotation.z = sway * 0.015;
       rig.leftArm.rotation.x = sway * 0.26 - 0.08;
       rig.rightArm.rotation.x = -sway * 0.18 - 0.12;
+      rig.rightArm.rotation.z = -0.28 + sway * 0.06;
       rig.crownGroup.rotation.y = timeSec * 0.7;
       rig.crownGroup.position.y = 7.25 + Math.sin(timeSec * 2.1) * 0.14;
       if (rig.shieldDome) {
@@ -1380,6 +1433,10 @@ export class EntityInstancer {
       // to pale grey — use a short, quadratic glint capped at ~14% white instead)
       flashScale = shieldActive ? 0.12 : 0.22;
     } else if (rig.kind === 'BigBob' || rig.kind === 'Pharaoh') {
+      if (rig.kind === 'BigBob') {
+        rig.rightArm.rotation.x = -0.15 + Math.sin(timeSec * 2.2) * 0.22;
+        rig.leftArm.rotation.z = -0.17 + Math.sin(timeSec * 2.6) * 0.08;
+      }
       rig.crownGroup.rotation.y = timeSec * 1.6;
       rig.crownGroup.position.y = (rig.kind === 'BigBob' ? 8.85 : 5.95) + Math.sin(timeSec * 3.2) * 0.22;
     } else {
@@ -1412,6 +1469,7 @@ export class EntityInstancer {
       this.prevEnemyById.set(e.id, e);
     }
 
+    for (let i = 0; i < this.bossRigs.length; i++) this.bossRigs[i]!.root.visible = false;
     let sawEntBoss = false;
     let sawPharaohBoss = false;
     let sawBigBob = false;
@@ -1451,17 +1509,8 @@ export class EntityInstancer {
       if ((arch === 'EntStage1' || arch === 'EntStage2' || arch === 'EntStage3') && !sawEntBoss) {
         sawEntBoss = true;
         const tier = arch === 'EntStage3' ? 3 : arch === 'EntStage2' ? 2 : 1;
-        if (!this.entBossRig || this.entBossTier !== tier) {
-          if (this.entBossRig) {
-            this.rootGroup.remove(this.entBossRig.root);
-            this.entBossRig.dispose();
-          }
-          this.entBossRig = this.assets.builtIn.buildEntBossRig(tier);
-          this.entBossTier = tier;
-          this.rootGroup.add(this.entBossRig.root);
-        }
         const entSc = Math.max(0.85, e.radius / 2.2);
-        this.animateBossRig(this.entBossRig, x, y, z, yaw, entSc, timeSec, e.id, flashRem, false);
+        this.animateBossRig(this.entRigs[tier - 1]!, x, y, z, yaw, entSc, timeSec, e.id, flashRem, false);
         this.pushContactShadow(x, y, z, entSc * 3.1);
         continue;
       }
@@ -1470,17 +1519,8 @@ export class EntityInstancer {
       if ((arch === 'Pharaoh1' || arch === 'Pharaoh2' || arch === 'Pharaoh3') && !sawPharaohBoss) {
         sawPharaohBoss = true;
         const tier = arch === 'Pharaoh3' ? 3 : arch === 'Pharaoh2' ? 2 : 1;
-        if (!this.pharaohBossRig || this.pharaohBossTier !== tier) {
-          if (this.pharaohBossRig) {
-            this.rootGroup.remove(this.pharaohBossRig.root);
-            this.pharaohBossRig.dispose();
-          }
-          this.pharaohBossRig = this.assets.builtIn.buildPharaohBossRig(tier);
-          this.pharaohBossTier = tier;
-          this.rootGroup.add(this.pharaohBossRig.root);
-        }
         const phSc = Math.max(0.9, e.radius / 1.8);
-        this.animateBossRig(this.pharaohBossRig, x, y, z, yaw, phSc, timeSec, e.id, flashRem, false);
+        this.animateBossRig(this.pharaohRigs[tier - 1]!, x, y, z, yaw, phSc, timeSec, e.id, flashRem, false);
         this.pushContactShadow(x, y, z, phSc * 2.6);
         continue;
       }
@@ -1488,10 +1528,6 @@ export class EntityInstancer {
       // 3. Graveyard Big Bob (GhostKing)
       if (arch === 'GhostKing' && !sawBigBob) {
         sawBigBob = true;
-        if (!this.bigBobRig) {
-          this.bigBobRig = this.assets.builtIn.buildBigBobRig();
-          this.rootGroup.add(this.bigBobRig.root);
-        }
         const bobSc = Math.max(0.95, e.radius / 2.6);
         this.animateBossRig(this.bigBobRig, x, y, z, yaw, bobSc, timeSec, e.id, flashRem, true);
         this.pushContactShadow(x, y, z, bobSc * 3.2);
@@ -1504,10 +1540,6 @@ export class EntityInstancer {
         this.finalBossActive = true;
         const bossScale = Math.max(1.0, e.radius / 2.0);
         this.finalBossWorldPos.set(x, y + 3.5 * bossScale, z);
-        if (!this.finalBossRig) {
-          this.finalBossRig = this.assets.builtIn.buildFinalBossRig();
-          this.rootGroup.add(this.finalBossRig.root);
-        }
         this.animateBossRig(this.finalBossRig, x, y, z, yaw, bossScale, timeSec, e.id, flashRem, false, hasActivePylon);
         this.pushContactShadow(x, y, z, bossScale * 3.2);
         continue;
@@ -1580,10 +1612,6 @@ export class EntityInstancer {
       pool.main.setColorAt(idx, this._col);
     }
 
-    if (this.entBossRig && !sawEntBoss) this.entBossRig.root.visible = false;
-    if (this.pharaohBossRig && !sawPharaohBoss) this.pharaohBossRig.root.visible = false;
-    if (this.bigBobRig && !sawBigBob) this.bigBobRig.root.visible = false;
-    if (this.finalBossRig && !sawFinalBoss) this.finalBossRig.root.visible = false;
 
     for (let i = 0; i < this.enemyPoolList.length; i++) {
       const pool = this.enemyPoolList[i]!;
@@ -1646,6 +1674,10 @@ export class EntityInstancer {
       pool.main.setMatrixAt(idx, this._mat);
       pool.outline.setMatrixAt(idx, this._mat);
       this._col.setHex(hex);
+      if (poolKey === 'gem') {
+        const glint = Math.max(0, Math.sin(timeSec * 4.4 + pk.id * 1.8));
+        this._col.multiplyScalar(1 + glint ** 12 * 2.6);
+      }
       pool.main.setColorAt(idx, this._col);
     }
 
@@ -2040,68 +2072,30 @@ export class EntityInstancer {
     }
   }
 
-  private syncInteractables(currState: Readonly<SimState>, timeSec: number): void {
-    this.activeInteractableIds.clear();
+  private syncInteractables(currState: Readonly<SimState>, timeSec: number, frustum?: THREE.Frustum): void {
+    const batches = this.interactableBatches;
+    for (let i = 0; i < batches.length; i++) batches[i]!.count = 0;
     let shrineRingIdx = 0;
-
     const list = currState.interactables;
     for (let i = 0; i < list.length; i++) {
       const it = list[i]!;
-      this.activeInteractableIds.add(it.id);
-
-      const variant: InteractableVariant = it.variant ?? 'normal';
-      let slot = this.interactableSlots.get(it.id);
-
-      if (!slot || slot.kind !== it.kind || slot.variant !== variant || slot.used !== it.used) {
-        const hadSlot = slot !== undefined;
-        if (slot) {
-          this.rootGroup.remove(slot.mesh);
-          slot.mainMat.dispose();
-          slot.outlineMat.dispose();
+      if (it.kind === 'Pot' && it.used) continue;
+      const variant = it.variant ?? 'normal';
+      this._pos.set(it.pos.x, it.pos.y, it.pos.z);
+      const yaw = it.kind === 'ChargeShrine' && !it.used ? Math.sin(timeSec * 0.8 + it.id) * 0.12 : 0;
+      this._quat.setFromAxisAngle(this._yAxis, yaw);
+      this._mat.compose(this._pos, this._quat, this._scale.setScalar(1));
+      for (let j = 0; j < batches.length; j++) {
+        const batch = batches[j]!;
+        if (batch.kind !== it.kind || batch.variant !== variant || batch.used !== it.used) continue;
+        const bounds = this.interactableBounds.copy(batch.main.geometry.boundingSphere!).applyMatrix4(this._mat);
+        if (batch.count < batch.capacity && (!frustum || frustum.intersectsSphere(bounds))) {
+          batch.main.setMatrixAt(batch.count++, this._mat);
         }
-        const pair = this.assets.builtIn.getInteractableGeometryPair(
-          it.kind as InteractableKind,
-          variant,
-          it.used,
-        );
-        const mainMat = createMkToonMaterial({
-          color: 0xffffff,
-          map: this.assets.getTexture(pair.textureKey),
-          mapStrength: 0.48,
-          vertexColors: true,
-          rimStrength: 0.4,
-          emissive: pair.emissiveHex ?? 0x000000,
-          emissiveIntensity: pair.emissiveIntensity ?? 0,
-          gloss: pair.gloss ?? 0.2,
-        });
-        const outlineMat = createOutlineMaterial(pair.outlineThickness, 0x0b0d14);
-        const mesh = new THREE.Mesh(pair.geometry, mainMat);
-        const outline = new THREE.Mesh(pair.outlineGeometry, outlineMat);
-        mesh.add(outline);
-        this.rootGroup.add(mesh);
-
-        const nextSlot: InteractableSlot = { id: it.id, kind: it.kind, variant, used: it.used, mesh, outline, mainMat, outlineMat };
-        this.interactableSlots.set(it.id, nextSlot);
-        if (hadSlot) {
-          const idx = this.interactableSlotList.indexOf(slot!);
-          if (idx >= 0) this.interactableSlotList[idx] = nextSlot;
-          else this.interactableSlotList.push(nextSlot);
-        } else {
-          this.interactableSlotList.push(nextSlot);
-        }
-        slot = nextSlot;
+        break;
       }
-
-      slot.mesh.visible = !(it.kind === 'Pot' && it.used);
-      slot.mesh.position.set(it.pos.x, it.pos.y, it.pos.z);
-      if (slot.mesh.visible) {
-        const shR = it.kind === 'Pot' ? 0.85 : it.kind === 'BossSpawner' ? 2.6 : 1.75;
-        this.pushContactShadow(it.pos.x, it.pos.y, it.pos.z, shR);
-      }
-
-      if (it.kind === 'ChargeShrine' && !it.used) {
-        slot.mesh.rotation.y = Math.sin(timeSec * 0.8 + it.id) * 0.12;
-      }
+      const shR = it.kind === 'Pot' ? 0.85 : it.kind === 'BossSpawner' ? 2.6 : 1.75;
+      this.pushContactShadow(it.pos.x, it.pos.y, it.pos.z, shR);
 
       if (it.kind === 'ChargeShrine' && !it.used && shrineRingIdx < SHRINE_RING_POOL_CAPACITY) {
         const ringSlot = this.shrineRings[shrineRingIdx++]!;
@@ -2144,16 +2138,11 @@ export class EntityInstancer {
       }
     }
 
-    for (let i = this.interactableSlotList.length - 1; i >= 0; i--) {
-      const slot = this.interactableSlotList[i]!;
-      if (!this.activeInteractableIds.has(slot.id)) {
-        this.rootGroup.remove(slot.mesh);
-        slot.mainMat.dispose();
-        slot.outlineMat.dispose();
-        this.interactableSlots.delete(slot.id);
-        const last = this.interactableSlotList.pop()!;
-        if (i < this.interactableSlotList.length) this.interactableSlotList[i] = last;
-      }
+    for (let i = 0; i < batches.length; i++) {
+      const batch = batches[i]!;
+      batch.main.count = batch.outline.count = batch.count;
+      batch.main.visible = batch.outline.visible = batch.count > 0;
+      if (batch.count) batch.main.instanceMatrix.needsUpdate = true;
     }
 
     for (let i = shrineRingIdx; i < SHRINE_RING_POOL_CAPACITY; i++) {
@@ -2197,7 +2186,9 @@ export class EntityInstancer {
 
       // Smooth rise animation from floor when active or cleansed!
       const targetRise = py.active || py.cleansed ? 0.0 : -4.6;
-      slot.riseOffset += (targetRise - slot.riseOffset) * Math.min(1, dt * 5.5);
+      slot.riseOffset += (targetRise - slot.riseOffset) * (1 - Math.exp(-dt * 6));
+      // Accentuate emergence without moving the crystal or its tether off the pylon axis.
+      slot.pillarMesh.rotation.y = slot.riseOffset * 0.29;
       slot.pillarMesh.position.y = slot.riseOffset;
 
       const isCleansed = py.cleansed;
@@ -2324,10 +2315,7 @@ export class EntityInstancer {
 
   public dispose(): void {
     if (this.playerRig) { this.playerRig.dispose(); this.playerRig = null; }
-    if (this.entBossRig) { this.entBossRig.dispose(); this.entBossRig = null; }
-    if (this.pharaohBossRig) { this.pharaohBossRig.dispose(); this.pharaohBossRig = null; }
-    if (this.bigBobRig) { this.bigBobRig.dispose(); this.bigBobRig = null; }
-    if (this.finalBossRig) { this.finalBossRig.dispose(); this.finalBossRig = null; }
+    for (const rig of this.bossRigs) rig.dispose();
     this.entityShadowGeo.dispose();
     this.entityShadowMat.dispose();
 
@@ -2353,12 +2341,13 @@ export class EntityInstancer {
     this.hazardFx.iceShardMat.dispose();
     this.hazardFx.shardOutlineMat.dispose();
     for (const g of this.hazardFx.geometries) g.dispose();
-    for (const slot of this.interactableSlotList) {
-      slot.mainMat.dispose();
-      slot.outlineMat.dispose();
+    for (const batch of this.interactableBatches) {
+      batch.main.dispose();
+      batch.outline.dispose();
+      batch.mainMat.dispose();
+      batch.outlineMat.dispose();
     }
-    this.interactableSlots.clear();
-    this.interactableSlotList.length = 0;
+    this.interactableBatches.length = 0;
     for (const sr of this.shrineRings) sr.mat.dispose();
     for (const g of this.shrineRingGeometries) g.dispose();
     for (const g of this.portalGeometries) g.dispose();

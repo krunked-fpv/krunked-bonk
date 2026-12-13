@@ -418,7 +418,7 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
     ambientG: 0.54,
     ambientB: 0.58,
     shadowR: 0.26,
-    shadowG: 0.36,
+    shadowG: 0.305,
     shadowB: 0.54,
     highlightR: 1.04,
     highlightG: 0.98,
@@ -559,7 +559,7 @@ export class ThreeRenderer implements IRenderer {
     shCam.updateProjectionMatrix();
     this.sunLight.shadow.bias = -0.0008;
     this.sunLight.shadow.normalBias = 0.045;
-    this.sunLight.shadow.radius = 1.4;
+    this.sunLight.shadow.radius = 1.05;
     this.scene.add(this.sunLight, this.sunLight.target);
 
     this.terrainBuilder = new TerrainMeshBuilder(this.assets);
@@ -763,6 +763,13 @@ export class ThreeRenderer implements IRenderer {
     this.applyStageLighting(mapId, mapTier);
     this.terrainBuilder.buildMap(mapId, mapTier, seed, terrain, this.settings.grassQuality);
     this.entityInstancer.setTerrain(terrain);
+    // Three otherwise creates a Sphere (and its Vector3) the first time a pooled mesh
+    // enters the render list, including meshes with CPU-managed visibility.
+    this.scene.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return;
+      if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
+      if (object instanceof THREE.InstancedMesh && !object.boundingSphere) object.computeBoundingSphere();
+    });
     this.minimap.bakeTerrain(mapId, terrain);
     this.vfxPool.clear();
     this.floatingText.clear();
@@ -951,6 +958,7 @@ export class ThreeRenderer implements IRenderer {
       dtSec,
       this.elapsedTimeSec,
       this.settings.cameraMode,
+      this._frustum,
     );
     if (currState.phase === 'playing') {
       this.vfxPool.emitContinuous(currState, dtSec);

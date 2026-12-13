@@ -1187,11 +1187,17 @@ export function bigBobRigParts(): RigPartSet {
   };
 
   const body: P[] = [
-    hemLathe(robeProfile, 12, 0.5, robe, undefined, undefined, undefined, 7),
+    part(ribify(jagBottom(latheGeo(robeProfile, 28), 28, 0.62, 7), 28, 0.12), robe),
+    // Scalloped shoulder fall and a second bell of pleats, pulled out behind the spine.
+    part(ribify(jagBottom(latheGeo([[2.86, 2.38], [2.5, 3.04], [2.16, 4.22], [2.28, 5.46]], 24), 24, 0.88, 8), 24, 0.15),
+      0x5a309b, [0,0,-1.0], [0.21, 0, 0], [1, 1, 1.08]),
+    part(ribify(jagBottom(latheGeo([[2.82,4.12], [2.6,4.75], [2.27,5.64]], 24), 24, 0.6, 2),24,0.1),
+      mantle, [0,0,-0.24], undefined, [1,1,0.85]),
     hemLathe([[0.001, 1.3], [1.95, 0.55], [1.9, 1.4]], 12, 0.36, spectral, undefined, [0, Math.PI / 12, 0], undefined, 11),
     lathe([[1.75, 5.5], [1.6, 6.0], [1.2, 6.4]], 12, robeDk),
     // Royal mantle + ermine collar with spots
-    taper(2.2, 2.45, 0.75, 10, mantle, [0, 5.55, 0]),
+    lathe([[2.52,5.05],[2.68,5.36],[2.38,5.76],[1.74,5.92]], 16, mantle),
+    taper(2.72, 2.64, 0.13, 16, gold, [0,5.28,0]),
     taper(2.0, 2.25, 0.4, 10, ermine, [0, 6.08, 0]),
     // Giant skull: cranium, cheeks, jaw, teeth, sockets, nasal cavity
     gem(1.5, skull, [0, 7.1, 0.2], [1.08, 1.0, 1.0]),
@@ -1200,8 +1206,10 @@ export function bigBobRigParts(): RigPartSet {
     slab(1.3, 0.16, 0.12, 0xf6fbff, [0, 6.12, 1.3]),
     slab(1.25, 0.1, 0.1, ink, [0, 6.02, 1.3]),
     oct(0.22, ink, [0, 6.65, 1.48], [1, 1.3, 0.6]),
-    // Spectral beard wisps under the jaw
-    spike([0, 5.75, 1.0], [0, 4.6, 1.5], 0.42, 5, spectral),
+    // Crown-shaped clasp and suspended ghost light
+    oct(0.44, gold, [0,5.43,2.68], [1.18,1.23,0.43]),
+    oct(0.32, spectral, [0,5.43,2.83], [1,1.23,0.42]),
+    spike([0, 5.18, 2.7], [0, 4.25, 2.83], 0.2, 5, spectral),
     // Tattered robe tails at the back
     spike([0, 2.4, -1.9], [0, 0.6, -2.6], 0.6, 5, robeDk),
   ];
@@ -1212,9 +1220,20 @@ export function bigBobRigParts(): RigPartSet {
   body.push(
     ...sym([
       gem(0.42, ink, [0.54, 7.15, 1.52], [1.15, 1.2, 0.5]),
-      spike([0.95, 5.6, 0.9], [1.25, 4.8, 1.25], 0.3, 5, spectral),
+      spike([0.63, 5.52, 2.51], [0.97, 4.73, 2.66], 0.17, 5, gold),
     ]),
   );
+  // Diadem motif repeated on the back and the ghost lights hanging off the mantle.
+  body.push(oct(0.66, gold, [0,4.61,-2.56], [1,1.5,0.36]),
+    oct(0.44, spectral, [0,4.61,-2.75], [1,1.5,0.36]));
+  for (const side of [-1,1]) {
+    body.push(
+      limb([side * 1.8,5.62,-1.44], [0,4.58,-2.58], 0.09,0.06,5,gold),
+      limb([side * 1.68,2.5,-2.28], [side * 2.96,1.46,-3.56], 0.32,0.2,5,spectral),
+      spike([side * 2.96,1.46,-3.56], [side * 3.24,2.16,-5.46],0.21,5,spectral),
+      spike([side * 1.46,1.64,-1.49], [side * 2.21,0.45,-4.5],0.32,5,0x739cff),
+    );
+  }
   // Iron chain draped diagonally across the robe front (left shoulder → right hip)
   const links = 9;
   for (let i = 0; i < links; i++) {
@@ -1236,7 +1255,9 @@ export function bigBobRigParts(): RigPartSet {
   ];
   const crownPts: Array<[number, number]> = [[0, 1.3], [-1.1, 0.62], [1.1, 0.62], [-0.92, -0.9], [0.92, -0.9]];
   for (const [x, z] of crownPts) {
-    crown.push(spike([x, 0.9, z], [x * 1.04, 1.85, z * 1.04], 0.32, 4, gold), oct(0.13, 0xff2ec4, [x * 1.04, 1.9, z * 1.04]));
+    const tip: V3 = [x * 1.37, z > 1 ? 2.42 : 2.05, z * 1.37];
+    crown.push(spike([x, 0.82, z], tip, 0.48, 4, gold), oct(0.22, spectral, tip, [1,1.65,1]),
+      oct(0.21, spectral, [x*1.15,0.48,z*1.15]));
   }
 
   const arm = (): P[] => [
@@ -1252,5 +1273,17 @@ export function bigBobRigParts(): RigPartSet {
     ring(0.18, 0.06, 3, 6, iron, [-1.0, -3.41, 1.3], [0, 0, 0]),
   ];
   const leftArm = arm();
-  return { body, crown, leftArm, rightArm: mirrorX(leftArm) };
+  const rightArm = mirrorX(leftArm);
+  // Suspended reliquary on the manacle and a long, forked sceptre.
+  leftArm.push(
+    taper(0.3,0.59,0.4,6,gold,[-1,-3.85,1.3]),
+    oct(0.54,spectral,[-1,-4.4,1.3],[1,1.48,1]),
+    taper(0.56,0.26,0.34,6,iron,[-1,-5.02,1.3]));
+  rightArm.push(
+    limb([1,-4.9,1.8],[1.66,1.12,1.8],0.11,0.16,7,gold),
+    ring(0.77,0.14,5,10,gold,[1.7,1.72,1.8]),
+    oct(0.48,spectral,[1.7,1.72,1.8],[1,1.47,1]),
+    spike([2.36,1.84,1.8],[2.58,3.06,1.8],0.24,5,gold),
+    spike([1.04,1.84,1.8],[0.86,3.06,1.8],0.24,5,gold));
+  return { body, crown, leftArm, rightArm };
 }

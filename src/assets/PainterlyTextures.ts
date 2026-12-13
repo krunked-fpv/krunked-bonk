@@ -252,10 +252,10 @@ export function buildAllPainterlyTextures(): Record<PainterlyTextureId, THREE.Da
       const macro = tileFbm(u, v, 4, 89);
       let col = rampHex(
         [0xc8b490, 0xd6c3a0, 0xe3d2b2, 0xeee0c4, 0xf7ecd5],
-        quantize(macro * 0.6 + ripple * 0.4, 5),
+        quantize(macro * 0.86 + ripple * 0.14, 5),
       );
-      if (ripple > 0.88) col = lerpHex(col, 0xfff6e2, 0.42);
-      else if (ripple < 0.1) col = lerpHex(col, 0xae9874, 0.38);
+      if (ripple > 0.88) col = lerpHex(col, 0xfff6e2, 0.16);
+      else if (ripple < 0.1) col = lerpHex(col, 0xae9874, 0.14);
       const grain = hash2(x, y, 97);
       if (grain > 0.978) col = lerpHex(col, 0x9c8462, 0.45);
       else if (grain < 0.01) col = lerpHex(col, 0xffffff, 0.5);
@@ -310,11 +310,11 @@ export function buildAllPainterlyTextures(): Record<PainterlyTextureId, THREE.Da
       tileVoronoi(u, v, 7, 137, _vor);
       const gap = _vor[1];
       const tone = _vor[2];
-      if (gap < 0.07) return 0x1e2130;
+      if (gap < 0.085) return tone > 0.48 ? 0x233932 : 0x131924;
       const grain = tileNoise(u, v, 32, 139);
       let c = rampHex([0x4f566c, 0x626a84, 0x77809c, 0x8d96b2, 0xa2abc6], quantize(tone * 0.6 + grain * 0.4, 5));
       if (gap < 0.13) c = lerpHex(c, 0x2c3142, 0.5);
-      if (gap < 0.2 && tileNoise(u, v, 10, 141) > 0.62) c = lerpHex(c, 0x4f7a5e, 0.55);
+      if (gap < 0.2 && tileNoise(u, v, 10, 141) > 0.62) c = lerpHex(c, 0x395944, 0.74);
       if (_vor[0] < 0.18 && tone > 0.5) c = lerpHex(c, 0xc4cbe0, 0.22);
       return c;
     }),

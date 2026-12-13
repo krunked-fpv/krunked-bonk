@@ -496,9 +496,9 @@ void main() {
   if (uGloss > 0.01) {
     vec3 H = normalize(L + V);
     float ndh = max(dot(N, H), 0.0);
-    float specMain = smoothstep(0.86, 0.91, ndh) * uGloss;
+    float specMain = smoothstep(0.94, 0.975, ndh) * uGloss;
     float specBroad = smoothstep(0.68, 0.74, ndh) * uGloss * 0.20;
-    litColor += uHighlightTint * (specMain * 0.85 + specBroad);
+    litColor += uHighlightTint * (specMain * 0.69 + specBroad) * mix(vec3(0.36), albedo, 0.45);
   }
 
   // Warm sunlit rim on the key side (crisp cel step), cool sky counter-rim on the shadow side.
@@ -812,6 +812,12 @@ void main() {
     float sigilR = abs(r - 7.0);
     float sigil = (1.0 - smoothstep(0.10, 0.16, sigilR)) +
       (1.0 - smoothstep(0.06, 0.10, abs(r - 5.6 - 0.5 * cos(ang * 7.0)))) * step(r, 7.2);
+    // Eleven lozenge seals, cut into the inner edge of the arena rings.
+    float sealR = r < 33.0 ? 19.8 : 45.8;
+    vec2 seal = vec2((fract(ang * (11.0 / 6.2831853) + 0.5) - 0.5) * sealR * (6.2831853 / 11.0), r - sealR);
+    float stamp = abs(length(seal) - 1.54);
+    float rune = abs(abs(seal.x) + abs(seal.y) * 0.64 - 0.69);
+    sigil += 1.0 - smoothstep(0.055, 0.12, min(stamp, min(rune, max(abs(seal.x), abs(seal.y) - 1.36))));
     vec3 gold = vec3(0.98, 0.66, 0.22);
     albedo = mix(albedo, gold * (0.85 + 0.15 * slabId), clamp(goldBand + sigil * 0.85, 0.0, 1.0) * (1.0 - slopeMask));
     albedo = mix(albedo, gold * 1.25, goldInner * 0.6);
@@ -826,13 +832,17 @@ void main() {
     // DESERT: warm wind-carved dunes with crisp ripple bands that follow the dune flow
     float warp = fbm2(wp * 0.048) * 5.2;
     float duneFlow = sin((vWorldPos.x * 0.17 + vWorldPos.z * 0.11) + warp) * 0.5 + 0.5;
-    float ripplePhase = (vWorldPos.x * 0.92 - vWorldPos.z * 0.55) + warp * 2.1;
-    float ripple = smoothstep(0.55, 0.85, sin(ripplePhase) * 0.5 + 0.5);
-    float rippleFade = 1.0 - smoothstep(18.0, 46.0, length(cameraPosition.xz - wp));
-    // Polish: deeper windward/leeward dune value split + crisper ripple troughs for desert read
-    float leeShade = smoothstep(0.35, 0.65, duneFlow);
-    float sandSculpt = mix(0.80, 1.12, leeShade) * (1.0 - ripple * 0.13 * rippleFade);
-    albedo *= mix(sandSculpt, 1.0, slopeMask);
+    // Resolve the short ripples only while the camera covers enough pixels per crest.
+    float phase = dot(wp, vec2(2.4, 4.6)) + warp * 5.4 + duneFlow * 2.0 + macroB * 7.0;
+    float rippleFade = 1.0 - smoothstep(0.5, 2.1, fwidth(phase));
+    float crest = smoothstep(0.68, 0.82, sin(phase));
+    float trough = smoothstep(0.36, 0.55, sin(phase - 0.96));
+    float wind = dot(N.xz, normalize(L.xz));
+    float lee = 1.0 - smoothstep(-0.17, -0.045, wind + (duneFlow - 0.5) * 0.12);
+    float lip = smoothstep(0.05, 0.21, wind);
+    albedo *= mix(vec3(1.0), vec3(0.72, 0.39, 0.54), lee);
+    albedo += vec3(0.032, 0.012, 0.066) * lee;
+    albedo *= (0.84 + 0.21 * duneFlow + 0.19 * lip) * (1.0 + rippleFade * (0.11 * crest - 0.18 * trough));
   } else if (uBiomeMode > 1.5 && uBiomeMode < 2.5) {
     // GRAVEYARD: haunted cobblestone avenues with mossy grave-earth between the plots
     vec2 cell = abs(fract((wp + 10.0) / 20.0) - 0.5) * 20.0;
@@ -844,24 +854,29 @@ void main() {
       cobble = sampleCrisp(uCliffMap, wp / 3.2, uCliffSize, uCliffAvg) / max(luma(uCliffAvg), 0.08);
     }
     float laneWear = 0.86 + 0.24 * fbm2(wp * 0.21);
-    vec3 cobbleCol = vec3(0.092, 0.088, 0.135) * cobble * laneWear;
+    vec3 cobbleCol = vec3(0.049, 0.055, 0.079) * cobble * laneWear;
+    float wet = smoothstep(1.24, 1.7, luma(cobble)) * smoothstep(0.38, 0.58, macroB);
+    extraEmissive += vec3(0.018, 0.032, 0.048) * wet * isAvenue * pow(1.0 - abs(dot(N,V)), 2.0);
     albedo = mix(albedo, cobbleCol, isAvenue * 0.92);
     albedo *= (1.0 - curbEdge * 0.42);
   } else {
     // FOREST: emerald turf with organic loam clearings and mossy creases at cliff lips
     float dirtNoise = fbm2(wp * 0.068 + vec2(3.4, -2.1));
-    float spawnClearing = 1.0 - smoothstep(2.4, 7.0, length(wp) + (dirtNoise - 0.5) * 3.8);
-    float dirtPatches = smoothstep(0.68, 0.80, dirtNoise) * 0.70;
-    float dirtMask = clamp(max(spawnClearing * 0.46, dirtPatches), 0.0, 0.72) * (1.0 - slopeMask);
-    // Crisp pixel boundary between grass & loam (pixel-art charm, no blurry blend)
-    float dirtEdge = step(0.5, dirtMask + (groundTex.g - groundTex.r) * 0.35 - 0.12);
-    vec3 biomeLoam = vec3(0.42, 0.29, 0.16) * mix(vec3(1.0), vTintColor * 1.55, 0.40) * (0.82 + 0.30 * luma(detail));
-    albedo = mix(albedo, biomeLoam, max(dirtEdge * 0.85, dirtMask * 0.35));
+    float fleck = (luma(detail) - 1.0) * 0.23;
+    float meadow = smoothstep(0.36, 0.61, macroB * 0.73 + macroA * 0.27 + fleck);
+    vec3 turf = mix(vec3(0.46, 0.68, 1.16), vec3(1.63, 1.22, 0.76), meadow);
+    albedo *= mix(turf, vec3(1.0), slopeMask);
 
-    float cliffEdge = smoothstep(0.24, 0.42, 1.0 - clamp(N.y, 0.0, 1.0)) * (1.0 - slopeMask);
-    float cliffCrease = smoothstep(0.34, 0.46, 1.0 - clamp(N.y, 0.0, 1.0)) * (1.0 - smoothstep(0.46, 0.62, 1.0 - clamp(N.y, 0.0, 1.0)));
-    albedo = mix(albedo, albedo * 1.08, cliffEdge * 0.35);
-    albedo *= (1.0 - cliffCrease * 0.26);
+    // Braided worn tracks, broken up with moss islands and chipped texel edges.
+    float path = abs(wp.x + sin(wp.y * 0.18) * 2.2 + (macroB - 0.5) * 5.0);
+    float wear = 1.0 - smoothstep(0.52, 1.75, path + fleck * 3.0);
+    float yard = 1.0 - smoothstep(1.8, 4.9, length(wp) + (dirtNoise - 0.5) * 4.2);
+    float dirt = max(max(0.86 * yard, wear * (0.51 + macroA)), smoothstep(0.59, 0.74, dirtNoise + fleck));
+    vec3 loam = vec3(0.235, 0.128, 0.059) * (0.56 + 0.52 * luma(detail));
+    albedo = mix(albedo, loam, smoothstep(0.15, 1.0, dirt) * (1.0 - slopeMask) * 0.85);
+    float crease = smoothstep(0.08, 0.27, 1.0 - N.y);
+    float moss = smoothstep(0.38, 0.64, macroB + fleck + 0.11 * sin(vWorldPos.y * 3.0));
+    albedo *= mix(vec3(1.0), mix(vec3(0.72, 0.78, 0.91), vec3(0.36, 0.64, 0.38), moss), crease);
   }
 
   // ---- Punchy cel/Gooch terrain lighting with real cast shadows ----
@@ -874,6 +889,9 @@ void main() {
   litColor += mix(uGroundTint, uSkyTint, hemiFactor) * albedo * 0.10;
 
   litColor += evalDynamicPointLights(vWorldPos, N, albedo);
+
+  // Keep the key shadow legible against light meadow and sand.
+  litColor *= mix(vec3(0.65, 0.78, 0.93), vec3(1.0), smoothstep(0.34, 0.78, sunVis));
 
   // Hillcrest ridge sheen (weighted off flat ground)
   float ndv = clamp(dot(N, V), 0.0, 1.0);
@@ -1150,9 +1168,10 @@ export function createSlashArcMaterial(
       void main() {
         // vUv.x runs along arc [0..1], vUv.y runs inner [0] -> outer leading edge [1]
         float arcTaper = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
-        float tipSharp = pow(arcTaper, 0.55);
+        float tipSharp = pow(max(arcTaper, 0.0), 0.55);
         float dryBrush = 0.65 + 0.35 * sin(vUv.x * 26.0 + vUv.y * 8.0);
-        float innerCut = smoothstep(0.18 + (1.0 - tipSharp) * 0.58, 0.68, vUv.y * dryBrush);
+        float brush = vUv.y * (0.72 + dryBrush * 0.28) - (1.0 - tipSharp) * 0.48;
+        float innerCut = smoothstep(0.12, 0.21, brush);
         float outerCut = 1.0 - smoothstep(0.91, 1.0, vUv.y);
         float alpha = innerCut * outerCut * tipSharp * uOpacity;
         if (alpha < 0.02) discard;
@@ -1160,7 +1179,9 @@ export function createSlashArcMaterial(
         // Crisp dark ink back-trail rim + incandescent white-hot leading blade crest!
         float hotEdge = smoothstep(0.76, 0.93, vUv.y) * outerCut;
         vec3 baseCol = uColor * vInstColor * 1.45;
-        vec3 col = mix(baseCol, vec3(2.1, 2.0, 1.75), hotEdge * 0.78);
+        vec3 col = mix(baseCol, vec3(2.1, 2.0, 1.75), hotEdge * 0.88);
+        col = mix(vec3(0.016,0.009,0.032), col, smoothstep(0.26,0.31,brush));
+        alpha *= min(1.0, max(max(vInstColor.r, vInstColor.g), vInstColor.b) * 2.0);
         gl_FragColor = vec4(col, alpha);
         #include <fog_fragment>
         #include <colorspace_fragment>
@@ -1169,7 +1190,7 @@ export function createSlashArcMaterial(
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.NormalBlending,
     fog: true,
   });
 }
@@ -1302,12 +1323,14 @@ export function createTornadoVortexMaterial(
         float edge = pow(1.0 - abs(dot(N, V)), 0.75);
         float spiralA = sin(vUv.x * 18.8495 - vUv.y * 16.0 - uTime * 9.5);
         float spiralB = sin(vUv.x * 31.4159 - vUv.y * 26.0 - uTime * 14.0 + 1.4);
-        float ribbon = smoothstep(-0.15, 0.55, spiralA * 0.65 + spiralB * 0.35);
-        float vFade = smoothstep(0.0, 0.12, vUv.y) * (1.0 - smoothstep(0.76, 1.0, vUv.y));
-        float alpha = (0.18 + ribbon * 0.52) * (0.42 + edge * 0.58) * vFade;
+        float bands = spiralA * 0.72 + spiralB * 0.28;
+        float ribbon = smoothstep(0.18, 0.26, bands);
+        float ink = max(smoothstep(0.77, 0.9, edge), 1.0 - smoothstep(0.035, 0.105, abs(bands - 0.08)));
+        float vFade = smoothstep(0.0, 0.055, vUv.y) * (1.0 - smoothstep(0.81, 1.0, vUv.y));
+        float alpha = (0.62 + ribbon * 0.19 + ink * 0.19) * vFade;
         if (alpha < 0.03) discard;
-        vec3 col = mix(uColor * 0.72, uAccent * 1.15, ribbon * 0.7 + edge * 0.3);
-        gl_FragColor = vec4(col, alpha * 0.82);
+        vec3 col = mix(uColor * vec3(0.32, 0.21, 0.41), uAccent, ribbon * 0.76);
+        gl_FragColor = vec4(mix(col, vec3(0.096, 0.034, 0.06), ink), alpha);
         #include <fog_fragment>
         #include <colorspace_fragment>
       }

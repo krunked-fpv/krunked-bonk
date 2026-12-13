@@ -406,7 +406,7 @@ function buildFox(c: HeroBuildContext): void {
     dodec(0.085, shade(scarf, 0.9), [0.09, 1.37, 0.2]),
   ]);
   c.capePivot = makePivot(c.bodyPivot, 0.04, 1.42, -0.17);
-  c.add(c.capePivot, ribbonTails(scarf, 0.56, 0.14));
+  c.add(c.capePivot, ribbonTails(scarf, 0.91, 0.2));
 
   const h: Part[] = [
     dodec(0.33, fur, [0, 0.34, 0], undefined, [1.12, 0.96, 1.0]),
@@ -432,23 +432,27 @@ function buildFox(c: HeroBuildContext): void {
   c.add(c.tailPivot, [
     dodec(0.13, fur, [0, 0.02, -0.1], [0.9, 0, 0], [0.9, 1.3, 0.9]),
     dodec(0.2, fur, [0, 0.13, -0.33], [0.7, 0, 0], [0.95, 1.4, 0.95]),
-    dodec(0.23, fur, [0, 0.35, -0.52], [0.35, 0, 0], [0.98, 1.25, 0.98]),
+    spike(0.145, 0.4, 5, fur, [0.11, 0.25, -0.48], [-0.58,0,-0.48]),
+    spike(0.13, 0.35, 5, cream, [-0.08, 0.5, -0.6], [-0.52,0,0.39]),
+    dodec(0.27, fur, [0, 0.35, -0.52], [0.35, 0, 0], [0.98, 1.25, 0.98]),
     dodec(0.19, cream, [0, 0.6, -0.6], [0.12, 0, 0], [0.92, 1.15, 0.92]),
-    cone(0.12, 0.2, 5, cream, [0, 0.8, -0.62], [-0.05, 0, 0]),
+    cone(0.15, 0.32, 5, cream, [0, 0.81, -0.62], [-0.05, 0, 0]),
   ]);
 
   // Ember staff: carved shaft, crescent head cradling a glowing ember.
-  const tilt: V3 = [0.12, 0, 0];
+  const tilt: V3 = [0.12, 0, -0.24];
   const up = upDir(tilt);
   const top = add3([0, 0, 0], up, 1.02);
   c.add(c.weaponPivot, [
     taper(0.038, 0.048, 1.58, 6, P.weapon, top, tilt),
     cyl(0.055, 0.055, 0.18, 6, 0x3a2418, [0, 0, 0], tilt),
     cyl(0.06, 0.05, 0.08, 6, gold, add3([0, 0, 0], up, 0.94), tilt),
-    torus(0.17, 0.035, 4, 9, gold, add3([0, 0, 0], up, 1.18), [tilt[0], 0, HALF_PI - 1.75 * PI], undefined, 1.5 * PI),
+    cyl(0.054,0.062,0.055,6,gold,add3([0,0,0],up,0.74),tilt),
+    octa(0.074, gold, add3([0,0,0],up,-0.54),tilt,[1,1.62,1]),
+    torus(0.205, 0.042, 4, 11, gold, add3([0, 0, 0], up, 1.18), [tilt[0], 0, HALF_PI - 1.75 * PI], undefined, 1.5 * PI),
     extrudePolyPart([[-0.05, 0], [0.05, 0], [0.12, -0.16], [0.0, -0.24]], 0.03, 0.006, tunic, add3([0, 0, 0], up, 0.9), tilt),
   ]);
-  c.addGlow(c.weaponPivot, [glowPart(new THREE.OctahedronGeometry(0.115, 1), add3([0, 0, 0], up, 1.18))]);
+  c.addGlow(c.weaponPivot, [glowPart(new THREE.OctahedronGeometry(0.127, 0), add3([0, 0, 0], up, 1.18))]);
 }
 
 function buildCalcium(c: HeroBuildContext): void {
@@ -465,6 +469,8 @@ function buildCalcium(c: HeroBuildContext): void {
   bp.scale.setScalar(P.scale);
   c.boardPivot = bp;
   c.add(bp, [
+    ...[-1,1].map(s => box(0.04,0.034,0.82,0xffdc46,[s*0.244,0.25,0])),
+    octa(0.15,0xffdc46,[0,0.219,0],undefined,[1,0.15,1.8]),
     box(0.5, 0.05, 0.92, deck, [0, 0.25, 0]),
     box(0.5, 0.05, 0.27, deck, [0, 0.29, 0.58], [-0.32, 0, 0]),
     box(0.5, 0.05, 0.27, deck, [0, 0.29, -0.58], [0.32, 0, 0]),
@@ -507,6 +513,8 @@ function buildCalcium(c: HeroBuildContext): void {
     cyl(0.045, 0.05, 0.56, 6, boneD, [0, b + 1.16, -0.1]),
     dodec(0.055, bone, [0, b + 0.98, -0.08]),
     dodec(0.055, bone, [0, b + 1.04, -0.1]),
+    ...[1.08,1.2,1.32].map(y => octa(0.074,bone,[0,b+y,-0.19],undefined,[1,0.81,1.14])),
+    ...[-1,1].map(s => dodec(0.09,bone,[s*0.27,b+1.34,-0.092],[0,0,-s*0.5],[0.81,1.52,0.74])),
     // ribcage around a dark cavity
     dodec(0.22, cavity, [0, b + 1.19, -0.03], undefined, [1.05, 1.05, 0.72]),
     rib(0.25, 1.31),
@@ -525,7 +533,9 @@ function buildCalcium(c: HeroBuildContext): void {
   // ---- Skull ----
   const h: Part[] = [
     dodec(0.3, bone, [0, 0.38, -0.01], undefined, [1.06, 1.0, 1.1]),
-    box(0.3, 0.14, 0.22, bone, [0, 0.14, 0.1]),
+    lathePart([[0.105,0.056],[0.16,0.12],[0.167,0.22]],7,bone,[0,0,0.101],undefined,[1,1,0.77]),
+    box(0.018,0.083,0.02,boneD,[0.045,0.548,0.219],[-0.63,0,0.52]),
+    box(0.018,0.092,0.02,boneD,[0.076,0.49,0.257],[-0.48,0,-0.68]),
     dodec(0.12, bone, [-0.15, 0.24, 0.15], undefined, [1, 0.75, 0.9]),
     dodec(0.12, bone, [0.15, 0.24, 0.15], undefined, [1, 0.75, 0.9]),
     dodec(0.09, cavity, [-0.12, 0.37, 0.25], [0, -0.3, 0], [1.1, 1.2, 0.55]),
@@ -598,7 +608,9 @@ function buildSirOofie(c: HeroBuildContext): void {
     dodec(0.12, plume, [0, 0.77, -0.02], [0.3, 0, 0], [0.7, 1.25, 1]),
     dodec(0.13, plume, [0, 0.84, -0.18], [0.9, 0, 0], [0.7, 1.3, 1]),
     dodec(0.11, shade(plume, 0.86), [0, 0.79, -0.35], [1.4, 0, 0], [0.65, 1.3, 0.9]),
-    cone(0.07, 0.24, 4, shade(plume, 0.72), [0, 0.66, -0.47], [2.3, 0, 0]),
+    spike(0.096, 0.46, 5, shade(plume, 0.72), [0,0.82,-0.36], [-2.32, 0, 0]),
+    spike(0.087, 0.43, 4, plume, [0,0.88,-0.24], [-1.73,0,-0.18]),
+    spike(0.072, 0.34, 4, mixHex(plume,0xffd989,0.33), [0,0.87,-0.08], [-1.32,0,0.11]),
   ];
   c.addHat(h, 0.63, 1.05);
   c.add(c.headPivot, h);
@@ -624,11 +636,12 @@ function buildSirOofie(c: HeroBuildContext): void {
   const jl = armJoints(-1, arm);
   const sp: V3 = add3(add3(jl.elbow, jl.wrist), [0, 0, 0], 1);
   const sc: V3 = [sp[0] * 0.5 - 0.15, sp[1] * 0.5, sp[2] * 0.5 + 0.03];
-  const sRot: V3 = [0, -1.2, 0];
-  const n: V3 = [-0.93, 0, 0.36];
+  const sRot: V3 = [0, -0.92, 0];
+  const n: V3 = [-0.796, 0, 0.606];
   const shape: Array<[number, number]> = [[-0.3, 0.27], [0.3, 0.27], [0.29, -0.02], [0.16, -0.3], [0, -0.43], [-0.16, -0.3], [-0.29, -0.02]];
   const inner = shape.map(([x, y]) => [x * 0.84, y * 0.84 + 0.01] as [number, number]);
   c.add(c.leftArm, [
+    octa(0.1, 0x63eaff, add3(sc,n,0.112), sRot, [1,1.32,0.67]),
     extrudePolyPart(shape, 0.06, 0.02, gold, sc, sRot),
     extrudePolyPart(inner, 0.06, 0.01, P.secondary, add3(sc, n, 0.025), sRot),
     box(0.07, 0.36, 0.04, gold, add3(sc, n, 0.06), sRot),
@@ -659,6 +672,8 @@ function buildMegachad(c: HeroBuildContext): void {
     box(0.1, 0.075, 0.05, skinD, [0.065, 1.18, 0.22]),
     box(0.1, 0.075, 0.05, skinD, [-0.065, 1.08, 0.2]),
     box(0.1, 0.075, 0.05, skinD, [0.065, 1.08, 0.2]),
+    ...[-1,1].map(s => dodec(0.24, skin, [s*0.29,1.38,-0.16], [0,0,-s*0.54], [0.88,1.48,0.7])),
+    ...[-1,1].map(s => dodec(0.19, skin, [s*0.59,1.54,0], [0,0,s*0.25], [1.26,1.14,1.26])),
     dodec(0.2, skin, [0, 1.6, -0.04], undefined, [2.3, 0.7, 1.1]),
     ...torso([[0.3, 0.62], [0.32, 0.74], [0.3, 0.86]], P.secondary, 0.78),
     cyl(0.31, 0.31, 0.13, 8, gold, [0, 0.88, 0], undefined, [1, 1, 0.78]),
@@ -670,7 +685,8 @@ function buildMegachad(c: HeroBuildContext): void {
   const h: Part[] = [
     dodec(0.17, skin, [0, 0.2, 0], undefined, [1.05, 1.15, 1.0]),
     box(0.26, 0.13, 0.22, skin, [0, 0.1, 0.04]),
-    box(0.3, 0.13, 0.3, 0x1a1e2b, [0, 0.37, -0.01]),
+    lathePart([[0.17,0.29],[0.195,0.38],[0.14,0.46],[0.001,0.48]],7,0x1a1e2b),
+    spike(0.09,0.25,5,0x27354a,[0,0.38,0.08],[0.72,0,0.52]),
     box(0.32, 0.075, 0.07, 0x0d1018, [0, 0.24, 0.155]),
     box(0.11, 0.04, 0.02, 0x52f2ff, [-0.07, 0.25, 0.19]),
     box(0.11, 0.04, 0.02, 0x52f2ff, [0.07, 0.25, 0.19]),
@@ -774,6 +790,7 @@ function buildTonyMcZoom(c: HeroBuildContext): void {
   c.addGlow(bp, [
     glowPart(new THREE.CylinderGeometry(0.17, 0.2, 0.06, 8), [0, 0.03, 0.38]),
     glowPart(new THREE.CylinderGeometry(0.17, 0.2, 0.06, 8), [0, 0.03, -0.38]),
+    ...[-1,1].map(s => glowPart(new THREE.OctahedronGeometry(0.099),[s*0.19,0.11,-0.84],undefined,[1,0.74,3.2])),
     glowPart(new THREE.BoxGeometry(0.56, 0.03, 1.3), [0, 0.085, 0]),
   ]);
 

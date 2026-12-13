@@ -317,12 +317,12 @@ function getTerrainPalette(mapId: MapId, tier: MapTier): TerrainColorPalette {
   // Flagship StageForest1: Cohesive Earthy Valheim Olive-Moss Forest Turf & Weathered Grey Stone Cliffs!
   return {
     flatLow: 0x355025,
-    flatMid: 0x496b2d,
+    flatMid: 0x41672f,
     flatHigh: 0x608538,
     slopeRim: 0x4f634b,
     cliffLow: 0x576168,
     cliffHigh: 0x7b858c,
-    aoTint: 0x213022,
+    aoTint: 0x112720,
     detailTexture: 'terrain_grass',
     cliffTexture: 'terrain_cliff',
     grassRoot: 0x2b451f,
@@ -570,6 +570,9 @@ export class TerrainMeshBuilder {
 
     this.buildRailMeshes(rails, this.currentTerrain);
     this.buildJumpPadMeshes(jumpPads, this.currentTerrain);
+    this.featuresGroup.traverse(object => {
+      if (object instanceof THREE.Mesh && !object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
+    });
   }
 
   /**
@@ -749,7 +752,7 @@ export class TerrainMeshBuilder {
     const t = Math.min(1, heightAboveGround / 12);
     const scale = 1.0 - t * 0.52;
     this.contactShadow.scale.setScalar(scale);
-    this.contactShadowMat.opacity = 0.72 * (1.0 - t * 0.76);
+    this.contactShadowMat.opacity = 0.87 * (1.0 - t * 0.76);
   }
 
   // ---- Internal Builders ----
@@ -824,7 +827,7 @@ export class TerrainMeshBuilder {
     const colAo = new THREE.Color(palette.aoTint);
     const colGoldTrim = new THREE.Color(0xf5c542);
     const colCrypt = new THREE.Color(0x523b7a);
-    const colGraveLane = new THREE.Color(0x636c82);
+    const colGraveLane = new THREE.Color(0x41485d);
     const colMagmaEdge = new THREE.Color(0xd93826);
     const tmpCol = new THREE.Color();
 
@@ -1229,6 +1232,18 @@ export class TerrainMeshBuilder {
     // Carefully angled 6-brazier sanctuary circle (frames the hero vista without blocking bottom camera corners!)
     const ringRadius = isCitadel ? 25.0 : 15.8;
     const angles = [0.42, 1.18, 2.08, 2.86, 4.12, 5.28];
+    // Batch the fixed bronze/stone pieces by geometry. Keep only the flame pivots animated.
+    const bases = new Map<THREE.BufferGeometry, THREE.InstancedMesh>();
+    const bakeBase = (mesh: THREE.Mesh) => {
+      let batch = bases.get(mesh.geometry);
+      if (!batch) {
+        batch = new THREE.InstancedMesh(mesh.geometry, mesh.material, angles.length * 4);
+        batch.count = 0;
+        bases.set(mesh.geometry, batch);
+        this.staticGroup.add(batch);
+      }
+      batch.setMatrixAt(batch.count++, mesh.matrixWorld);
+    };
     for (let i = 0; i < angles.length; i++) {
       const ang = angles[i]!;
       const bx = spawn.x + Math.cos(ang) * ringRadius;
@@ -1273,8 +1288,11 @@ export class TerrainMeshBuilder {
         flameCenter.add(lick);
       }
 
-      g.add(ped, bowl, coals, flameCenter);
-      this.staticGroup.add(g);
+      g.add(ped, bowl, coals);
+      g.updateMatrixWorld();
+      g.traverse(child => { if (child instanceof THREE.Mesh) bakeBase(child); });
+      flameCenter.position.add(g.position);
+      this.staticGroup.add(flameCenter);
       this.brazierFlames.push(flameCenter);
       this.brazierLights.push({
         x: bx,
@@ -1344,7 +1362,7 @@ export class TerrainMeshBuilder {
           shadowNorm.set(sSample.normal.x, sSample.normal.y, sSample.normal.z).normalize();
           shadowDummy.position.set(sx, sSample.height + 0.055, sz);
           shadowDummy.quaternion.setFromUnitVectors(shadowUp, shadowNorm);
-          const sRad = shadowRadius * sc * 0.62;
+          const sRad = shadowRadius * sc * 0.77;
           shadowDummy.scale.set(sRad, 1, sRad);
           shadowDummy.updateMatrix();
           shadowTransforms.push(shadowDummy.matrix.clone());
@@ -1356,7 +1374,7 @@ export class TerrainMeshBuilder {
       const mat = createMkToonMaterial({
         color: tintHex,
         map: this.assets.getTexture(pair.textureKey),
-        mapStrength: 0.86,
+        mapStrength: propKind === 'citadel_pillar' ? 0.48 : 0.8,
         vertexColors: true,
         rimStrength: 0.18,
         emissive: pair.emissiveHex ?? 0x000000,
@@ -1384,9 +1402,10 @@ export class TerrainMeshBuilder {
     };
 
     /** Places hero vista landmark props at guaranteed dramatic sightlines around spawn! */
+    type Landmark = { x: number; z: number; rotY: number; scale: number; shadowR: number };
     const placeHeroLandmarks = (
       propKind: PropKind,
-      placements: ReadonlyArray<{ x: number; z: number; rotY: number; scale: number; shadowR: number }>,
+      placements: readonly Landmark[],
       tintHex = 0xffffff,
     ) => {
       const pair = this.assets.builtIn.getPropGeometryPair(propKind);
@@ -1408,7 +1427,7 @@ export class TerrainMeshBuilder {
           shadowNorm.set(s.normal.x, s.normal.y, s.normal.z).normalize();
           shadowDummy.position.set(wx, s.height + 0.06, wz);
           shadowDummy.quaternion.setFromUnitVectors(shadowUp, shadowNorm);
-          shadowDummy.scale.set(p.shadowR * p.scale * 0.62, 1, p.shadowR * p.scale * 0.62);
+          shadowDummy.scale.set(p.shadowR * p.scale * 0.77, 1, p.shadowR * p.scale * 0.77);
           shadowDummy.updateMatrix();
           shadowTransforms.push(shadowDummy.matrix.clone());
         }
@@ -1417,7 +1436,7 @@ export class TerrainMeshBuilder {
       const mat = createMkToonMaterial({
         color: tintHex,
         map: this.assets.getTexture(pair.textureKey),
-        mapStrength: 0.88,
+        mapStrength: propKind === 'citadel_arch' || propKind === 'waylight' ? 0.42 : 0.72,
         vertexColors: true,
         rimStrength: 0.16,
       });
@@ -1472,14 +1491,25 @@ export class TerrainMeshBuilder {
       placeInstancedProp('iron_fence', 44, 22, 0.95, 1.25, 0xffffff, 1.8);
       placeInstancedProp('crypt_arch', 10, 34, 1.0, 1.3, 0xffffff, 4.4);
     } else if (mapId === 'FinalBossMap') {
-      // Dramatic stepped weathered desert-volcanic battle arena ruins!
+      // Leave the original two flank anchors intact. The high arcade sits beyond the parapet.
+      const arcade = [];
+      for (let i = 0; i < 22; i++) {
+        const angle = (i + 0.5) * Math.PI / 11;
+        if (i % 5 === 2) continue;
+        const radius = terrain.arenaRadius - 1.8;
+        arcade.push({
+          x: Math.sin(angle) * radius - spawn.x, z: Math.cos(angle) * radius - spawn.z,
+          rotY: angle + Math.PI, scale: i % 3 === 0 ? 3.9 : 3.2, shadowR: 0,
+        });
+      }
+      placeHeroLandmarks('citadel_arch', arcade);
       placeHeroLandmarks(
-        'desert_ruin',
+        'citadel_arch',
         [
           { x: -24, z: -26, rotY: 0.4, scale: 1.1, shadowR: 5.5 },
           { x: 26, z: -24, rotY: -0.6, scale: 1.15, shadowR: 5.5 },
         ],
-        0xc78962,
+        0xffffff,
       );
       placeInstancedProp('citadel_pillar', 12, 34, 0.72, 0.95, 0xffffff, 3.4);
     } else {
@@ -1499,7 +1529,7 @@ export class TerrainMeshBuilder {
         stoneTint,
       );
       placeHeroLandmarks(
-        'castle_wall',
+        'woodland_arch',
         [
           { x: 10, z: -32, rotY: 0.25, scale: 1.0, shadowR: 5.0 },
           { x: -16, z: -38, rotY: -0.22, scale: 1.0, shadowR: 5.0 },
@@ -1524,6 +1554,24 @@ export class TerrainMeshBuilder {
         placeInstancedProp('dead_tree', 32, 24, 0.9, 1.35, 0xbfa39e, 3.6);
       }
       placeInstancedProp('boulder', 54, 15, 0.78, 1.65, stoneTint, 2.6);
+
+      // Search out actual terrace lips. Skip steep faces and space the beacons along each rim.
+      const lights: Landmark[] = [];
+      for (let ray = 0; ray < 32; ray++) {
+        const a = ray * Math.PI / 16;
+        const dx = Math.sin(a), dz = Math.cos(a);
+        for (let r = 8; r < maxR - 5; r += 2) {
+          const x = dx * r, z = dz * r;
+          const s = terrain.sample(spawn.x + x, spawn.z + z);
+          if (!s.inBounds || s.slopeAngleRad > 0.16) continue;
+          if (s.height - terrain.sample(spawn.x + x + dx * 4, spawn.z + z + dz * 4).height < 2) continue;
+          if (lights.some(l => Math.hypot(l.x - x, l.z - z) < 9)) continue;
+          lights.push({ x, z, rotY: a, scale: 1.12, shadowR: 1.6 });
+          break;
+        }
+      }
+      placeHeroLandmarks('waylight', lights);
+      placeInstancedProp('ruin_pillar', 19, 17, 0.82, 1.34, stoneTint, 2.1);
     }
 
     // Batch ALL static prop shadows into a SINGLE ultra-fast InstancedMesh draw call!
@@ -1533,7 +1581,7 @@ export class TerrainMeshBuilder {
       const shMat = new THREE.MeshBasicMaterial({
         map: getSoftContactShadowTexture(),
         transparent: true,
-        opacity: mapId === 'Graveyard' || mapId === 'FinalBossMap' ? 0.38 : 0.42,
+        opacity: mapId === 'Graveyard' || mapId === 'FinalBossMap' ? 0.44 : 0.58,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
@@ -1593,11 +1641,13 @@ export class TerrainMeshBuilder {
             if (r < 4.4 || r > maxR) continue;
             const sample = terrain.sample(x, z);
             if (!sample.inBounds || sample.slopeAngleRad > 0.38) continue;
+            // Leave the compressed center of the footpath clear of tall blades.
+            if (mapId === 'Forest' && Math.abs(x + Math.sin(z * 0.18) * 2.2) < 0.83) continue;
             if (mapId === 'Graveyard') {
               // Keep cobblestone avenues clear of turf
               const lx = Math.abs((((x + 10) % 20) + 20) % 20 - 10);
               const lz = Math.abs((((z + 10) % 20) + 20) % 20 - 10);
-              if (lx > 7.6 || lz > 7.6) continue;
+              if (lx < 2.4 || lz < 2.4) continue;
             }
             tmp.copy(cA).lerp(cB, 0.28 + rng() * 0.66);
             const s = 0.7 + rng() * 0.6;
@@ -1686,7 +1736,7 @@ export class TerrainMeshBuilder {
         cellSize: 10,
         viewRadius: 62,
         nearRadius: 26,
-        farFraction: 0.35,
+        farFraction: mapId === 'Forest' && kind.variant === 1 ? 0.2 : 0.35,
         maxVisible: 900,
       });
       field.mesh.receiveShadow = true;
@@ -1767,7 +1817,19 @@ export class TerrainMeshBuilder {
     }
     const outerFunnelGeo = new THREE.LatheGeometry(outerPts, 20);
     const innerFunnelGeo = new THREE.LatheGeometry(innerPts, 16);
-    const dustRingGeo = new THREE.TorusGeometry(3.6, 0.32, 6, 18);
+    // Broken curls and suspended angular clods share a horizontal, Y-spinning mesh.
+    const pieces: THREE.BufferGeometry[] = [];
+    for (let j = 0; j < 3; j++) {
+      pieces.push(new THREE.TorusGeometry(4.6, 0.16, 4, 12, 1.53)
+        .rotateX(Math.PI * 0.5).rotateZ(0.14).rotateY(j * 2.094));
+    }
+    for (let j = 0; j < 22; j++) {
+      const radius = 2.3 + (j % 6) * 0.7;
+      pieces.push(new THREE.OctahedronGeometry(0.16 + (j % 4) * 0.05)
+        .scale(2.2, 0.8, 0.92).rotateX(j).translate(0, Math.sin(j * 4) * 0.88, radius).rotateY(j * 2.4));
+    }
+    const dustRingGeo = mergeStaticGeometries(pieces)!;
+    for (const piece of pieces) piece.dispose();
     this.disposableGeometries.push(outerFunnelGeo, innerFunnelGeo, dustRingGeo);
 
     // Pre-allocate all 4 tornado rigs (3 baseline + 4th sandstorm surge vortex) with ZERO runtime allocations
@@ -1779,12 +1841,10 @@ export class TerrainMeshBuilder {
       const t0 = new THREE.Mesh(outerFunnelGeo, vortexMat);
       const t1 = new THREE.Mesh(innerFunnelGeo, innerMat);
       const t2 = new THREE.Mesh(dustRingGeo, ringMat);
-      t2.rotation.x = Math.PI * 0.5;
       t2.position.y = 1.4;
       const t3 = new THREE.Mesh(dustRingGeo, ringMat);
-      t3.rotation.x = Math.PI * 0.5;
-      t3.position.y = 7.5;
-      t3.scale.setScalar(1.35);
+      t3.position.y = 3.6;
+      t3.scale.setScalar(0.68);
 
       g.add(t0, t1, t2, t3);
       tiers.push(t0, t1, t2, t3);
@@ -1952,7 +2012,9 @@ export class TerrainMeshBuilder {
 
   private clearStatic(): void {
     while (this.staticGroup.children.length > 0) {
-      this.staticGroup.remove(this.staticGroup.children[0]!);
+      const child = this.staticGroup.children[0]!;
+      if (child instanceof THREE.InstancedMesh) child.dispose();
+      this.staticGroup.remove(child);
     }
     for (const g of this.disposableGeometries) g.dispose();
     for (const m of this.disposableMaterials) m.dispose();
