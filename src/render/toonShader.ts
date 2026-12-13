@@ -779,7 +779,7 @@ void main() {
   float macroB = fbm2(wp * 0.083 + vec2(17.3, 9.1));
   float macroShade = 0.88 + macroA * 0.22 + (macroB - 0.5) * 0.08;
 
-  float texWeight = uBiomeMode > 0.5 && uBiomeMode < 1.5 ? 0.62 : uBiomeMode > 2.5 ? 0.80 : 0.88;
+  float texWeight = uBiomeMode > 0.5 && uBiomeMode < 1.5 ? 0.84 : uBiomeMode > 2.5 ? 0.80 : 0.88;
   vec3 albedo = uBaseColor * vTintColor * mix(vec3(1.0), detail, texWeight) * macroShade;
   vec3 extraEmissive = vec3(0.0);
 
@@ -829,7 +829,9 @@ void main() {
     float ripplePhase = (vWorldPos.x * 0.92 - vWorldPos.z * 0.55) + warp * 2.1;
     float ripple = smoothstep(0.55, 0.85, sin(ripplePhase) * 0.5 + 0.5);
     float rippleFade = 1.0 - smoothstep(18.0, 46.0, length(cameraPosition.xz - wp));
-    float sandSculpt = mix(0.90, 1.08, duneFlow) * (1.0 - ripple * 0.07 * rippleFade);
+    // Polish: deeper windward/leeward dune value split + crisper ripple troughs for desert read
+    float leeShade = smoothstep(0.35, 0.65, duneFlow);
+    float sandSculpt = mix(0.80, 1.12, leeShade) * (1.0 - ripple * 0.13 * rippleFade);
     albedo *= mix(sandSculpt, 1.0, slopeMask);
   } else if (uBiomeMode > 1.5 && uBiomeMode < 2.5) {
     // GRAVEYARD: haunted cobblestone avenues with mossy grave-earth between the plots

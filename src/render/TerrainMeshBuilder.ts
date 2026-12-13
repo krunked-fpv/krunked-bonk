@@ -109,6 +109,34 @@ export interface BrazierLightPoint {
   b: number;
 }
 
+/**
+ * Minimal static merge (build-time only): flattens each geometry to non-indexed triangles and concatenates the
+ * attributes present on the first geometry (position + optional normal/uv). Avoids pulling three/examples into
+ * the bundle a second time.
+ */
+function mergeStaticGeometries(geos: readonly THREE.BufferGeometry[]): THREE.BufferGeometry | null {
+  if (geos.length === 0) return null;
+  const flat = geos.map((g) => (g.index ? g.toNonIndexed() : g));
+  const names = ['position', 'normal', 'uv'].filter((n) => flat.every((g) => g.getAttribute(n)));
+  const out = new THREE.BufferGeometry();
+  for (const name of names) {
+    const itemSize = flat[0]!.getAttribute(name).itemSize;
+    let total = 0;
+    for (const g of flat) total += g.getAttribute(name).count * itemSize;
+    const arr = new Float32Array(total);
+    let off = 0;
+    for (const g of flat) {
+      const a = g.getAttribute(name) as THREE.BufferAttribute;
+      arr.set(a.array as Float32Array, off);
+      off += a.count * itemSize;
+    }
+    out.setAttribute(name, new THREE.BufferAttribute(arr, itemSize));
+  }
+  for (let i = 0; i < flat.length; i++) if (flat[i] !== geos[i]) flat[i]!.dispose();
+  out.computeBoundingSphere();
+  return out;
+}
+
 function createLocalRng(seed: number): () => number {
   let state = (seed ^ 0x9e3779b9) >>> 0;
   return () => {
@@ -184,12 +212,12 @@ function getTerrainPalette(mapId: MapId, tier: MapTier): TerrainColorPalette {
     }
     // StageDesert1: Sun-bleached dusty peach-ochre sand dunes!
     return {
-      flatLow: 0xc29258,
-      flatMid: 0xd6a66a,
-      flatHigh: 0xe6be84,
-      slopeRim: 0xb08048,
-      cliffLow: 0x8c633b,
-      cliffHigh: 0xb58858,
+      flatLow: 0xb4834a,
+      flatMid: 0xd2a066,
+      flatHigh: 0xecc68a,
+      slopeRim: 0xa06e3c,
+      cliffLow: 0x7a5432,
+      cliffHigh: 0xa87c4e,
       aoTint: 0x5c3e26,
       detailTexture: 'terrain_desert',
       cliffTexture: 'desert_sandstone',
@@ -1804,6 +1832,14 @@ export class TerrainMeshBuilder {
     const dir = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const zAxis = new THREE.Vector3(0, 0, 1);
+    const one = new THREE.Vector3(1, 1, 1);
+    const xform = new THREE.Matrix4();
+
+    // Rails are fully static: bake every beam segment & post into world space and merge them so the whole
+    // rail network costs 4 draw calls (beams, beam outlines, posts, post outlines) instead of 2 per piece.
+    const beamGeos: THREE.BufferGeometry[] = [];
+    const beamOutGeos: THREE.BufferGeometry[] = [];
+    const postGeos: THREE.BufferGeometry[] = [];
 
     for (const rail of rails) {
       if (rail.points.length < 2) continue;
@@ -1819,17 +1855,14 @@ export class TerrainMeshBuilder {
         mid.addVectors(p0, p1).multiplyScalar(0.5);
         dir.subVectors(p1, p0).normalize();
         quat.setFromUnitVectors(zAxis, dir);
+        xform.compose(mid, quat, one);
 
         const beamGeo = new THREE.BoxGeometry(0.46, 0.24, segLen + 0.08);
         const beamOutGeo = createSmoothOutlineGeometry(beamGeo);
-        const beamMesh = new THREE.Mesh(beamGeo, railMat);
-        beamMesh.position.copy(mid);
-        beamMesh.quaternion.copy(quat);
-
-        const beamOut = new THREE.Mesh(beamOutGeo, outMat);
-        beamMesh.add(beamOut);
-        this.featuresGroup.add(beamMesh);
-        this.featureGeometries.push(beamGeo, beamOutGeo);
+        beamGeo.applyMatrix4(xform);
+        beamOutGeo.applyMatrix4(xform);
+        beamGeos.push(beamGeo);
+        beamOutGeos.push(beamOutGeo);
       }
 
       for (let i = 0; i < rail.points.length; i++) {
@@ -1838,14 +1871,32 @@ export class TerrainMeshBuilder {
         const groundY = terrain.sample(pt.x, pt.z).height;
         const postHeight = Math.max(0.5, pt.y - groundY + 0.4);
         const postGeo = new THREE.CylinderGeometry(0.18, 0.26, postHeight, 6);
-        const postMesh = new THREE.Mesh(postGeo, postMat);
-        postMesh.position.set(pt.x, groundY + postHeight * 0.5 - 0.2, pt.z);
-        const postOut = new THREE.Mesh(postGeo, outMat);
-        postMesh.add(postOut);
-        this.featuresGroup.add(postMesh);
-        this.featureGeometries.push(postGeo);
+        postGeo.translate(pt.x, groundY + postHeight * 0.5 - 0.2, pt.z);
+        postGeos.push(postGeo);
       }
     }
+
+    const addMerged = (geos: THREE.BufferGeometry[], mat: THREE.Material, outline: THREE.BufferGeometry | null) => {
+      if (geos.length === 0) return;
+      const merged = mergeStaticGeometries(geos);
+      for (let i = 0; i < geos.length; i++) geos[i]!.dispose();
+      if (!merged) return;
+      const mesh = new THREE.Mesh(merged, mat);
+      this.featuresGroup.add(mesh);
+      this.featureGeometries.push(merged);
+      const outGeo = outline ?? merged;
+      const outMesh = new THREE.Mesh(outGeo, outMat);
+      this.featuresGroup.add(outMesh);
+      if (outline) this.featureGeometries.push(outline);
+    };
+
+    let beamOutline: THREE.BufferGeometry | null = null;
+    if (beamOutGeos.length > 0) {
+      beamOutline = mergeStaticGeometries(beamOutGeos);
+      for (let i = 0; i < beamOutGeos.length; i++) beamOutGeos[i]!.dispose();
+    }
+    addMerged(beamGeos, railMat, beamOutline);
+    addMerged(postGeos, postMat, null);
   }
 
   private buildJumpPadMeshes(jumpPads: readonly JumpPadDef[], terrain: ITerrainSampler): void {

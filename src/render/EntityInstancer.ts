@@ -1374,7 +1374,9 @@ export class EntityInstancer {
         }
       }
       // Hits flare the barrier while shielded; armor flash is restrained so the silhouette stays readable
-      flashScale = shieldActive ? 0.25 : 0.55;
+      // (polish: aura/DoT ticks hit every few frames, so a linear 0.55 flash kept the obsidian armor washed
+      // to pale grey — use a short, quadratic glint capped at ~14% white instead)
+      flashScale = shieldActive ? 0.12 : 0.22;
     } else if (rig.kind === 'BigBob' || rig.kind === 'Pharaoh') {
       rig.crownGroup.rotation.y = timeSec * 1.6;
       rig.crownGroup.position.y = (rig.kind === 'BigBob' ? 8.85 : 5.95) + Math.sin(timeSec * 3.2) * 0.22;
@@ -1383,10 +1385,11 @@ export class EntityInstancer {
     }
 
     const flash = flashRem > 0 ? Math.min(1, flashRem * 10) : 0;
+    const armorFlash = rig.kind === 'FinalBoss' ? flash * flash * flashScale : flash * flashScale;
     const shieldMat = rig.shieldDome ? (rig.shieldDome.material as THREE.ShaderMaterial) : null;
     for (let m = 0; m < rig.toonMaterials.length; m++) {
       const mat = rig.toonMaterials[m]!;
-      setMkToonHitFlash(mat, mat === shieldMat ? flash : flash * flashScale);
+      setMkToonHitFlash(mat, mat === shieldMat ? flash : armorFlash);
     }
   }
 
