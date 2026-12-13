@@ -65,6 +65,21 @@ function shortMapName(mapId: MapId): string {
   }
 }
 
+/** Signature biome hazard callouts shown on the Arena Select cards. */
+const MAP_HAZARD_CALLOUTS: Partial<Record<MapId, string>> = {
+  Forest: 'CLIFF LEDGES',
+  Desert: 'TORNADOES',
+  Graveyard: 'DARKNESS',
+  FinalBossMap: 'WEAPON THEFT',
+};
+
+const MAP_ACCENT_HEX: Partial<Record<MapId, string>> = {
+  Forest: '#6ad35a',
+  Desert: '#ffc861',
+  Graveyard: '#a98bff',
+  FinalBossMap: '#ff6a4a',
+};
+
 export interface BoomboxTrackOption {
   readonly id: string;
   readonly label: string;
@@ -414,6 +429,8 @@ function deviceHintText(device: InputDeviceKind, profile: GamepadProfile): strin
   return 'WASD / ARROWS NAVIGATE  •  ENTER / SPACE CONFIRM  •  ESC BACK';
 }
 
+type QuestFilter = 'all' | 'ready' | 'progress' | 'claimed';
+
 const MENU_PHASES: ReadonlySet<GamePhase> = new Set([
   'title',
   'character_select',
@@ -468,6 +485,7 @@ export class MenusOverlay {
   private togglerOpen = false;
   private togglerTab: 'weapon' | 'tome' | 'item' = 'weapon';
   private togglerNotice = '';
+  private questFilter: QuestFilter = 'all';
 
   public isTogglerOpen(): boolean {
     return this.togglerOpen;
@@ -588,7 +606,7 @@ export class MenusOverlay {
           : '';
     const questSig =
       phase === 'quests' || phase === 'title'
-        ? `${save.claimedQuests.join(',')}:${save.totalKills}:${JSON.stringify(save.questProgress)}`
+        ? `${save.claimedQuests.join(',')}:${save.totalKills}:${JSON.stringify(save.questProgress)}:${this.questFilter}`
         : '';
     const unlockSig =
       phase === 'character_select' || phase === 'map_select'
@@ -955,6 +973,7 @@ export class MenusOverlay {
       const startWepCol = ELEMENT_COLORS[startWep?.element ?? 'Physical'] ?? '#fbbf24';
       const fighterHead = document.createElement('div');
       fighterHead.className = 'kb-inspector-head';
+      fighterHead.style.setProperty('--kb-accent', selectedCharDef.primaryColorHex);
 
       const avatarWrap = createSvgIcon(
         getCharacterAvatarSvg(selectedCharDef, 68),
@@ -966,17 +985,29 @@ export class MenusOverlay {
       headText.className = 'kb-inspector-title-wrap';
       const inspTitle = document.createElement('div');
       inspTitle.className = 'kb-inspector-name';
-      inspTitle.textContent = `${selectedCharDef.displayName.toUpperCase()} — ${selectedCharDef.title}`;
+      inspTitle.textContent = selectedCharDef.displayName.toUpperCase();
+      const inspSub = document.createElement('div');
+      inspSub.className = 'kb-inspector-sub';
+      inspSub.textContent = selectedCharDef.title;
+      // Iconic starter weapon callout pill (element-tinted)
       const wepLine = document.createElement('div');
-      wepLine.className = 'kb-char-weapon kb-char-weapon--row';
+      wepLine.className = 'kb-weapon-pill';
+      wepLine.style.setProperty('--kb-elem', startWepCol);
+      const wepName = document.createElement('span');
+      wepName.className = 'kb-weapon-pill-name';
+      wepName.textContent = startWep?.displayName ?? selectedCharDef.startingWeaponId;
+      const wepElem = document.createElement('span');
+      wepElem.className = 'kb-weapon-pill-elem';
+      wepElem.textContent = (startWep?.element ?? 'Physical').toUpperCase();
       wepLine.append(
         createSvgIcon(
-          getWeaponIconSvg(selectedCharDef.startingWeaponId, startWepCol, 15),
+          getWeaponIconSvg(selectedCharDef.startingWeaponId, startWepCol, 16),
           'kb-inline-icon',
         ),
-        document.createTextNode(`STARTER: ${startWep?.displayName ?? selectedCharDef.startingWeaponId}`),
+        wepName,
+        wepElem,
       );
-      headText.append(inspTitle, wepLine);
+      headText.append(inspTitle, inspSub, wepLine);
       fighterHead.append(avatarWrap, headText);
 
       // Passive Card
@@ -1144,6 +1175,13 @@ export class MenusOverlay {
       mapSub.className = 'kb-map-sub';
       mapSub.textContent = mapUnlocked ? m.displayName : 'LOCKED';
       mapText.append(mapName, mapSub);
+      const hazard = MAP_HAZARD_CALLOUTS[m.id];
+      if (hazard && mapUnlocked) {
+        const hz = document.createElement('span');
+        hz.className = 'kb-map-hazard';
+        hz.textContent = hazard;
+        mapText.appendChild(hz);
+      }
       card.append(swatch, mapText);
       if (isSelected) {
         const check = document.createElement('span');
@@ -1160,6 +1198,12 @@ export class MenusOverlay {
     const mapDesc = document.createElement('div');
     mapDesc.className = 'kb-map-desc';
     mapDesc.textContent = activeMap?.description ?? '';
+    if (activeMap) {
+      mapDesc.style.setProperty(
+        '--kb-biome-a',
+        MAP_ACCENT_HEX[activeMap.id] ?? 'var(--kb-gold-bright)',
+      );
+    }
 
     // Tier 1 / 2 / 3 Selector
     const tierHeading = document.createElement('div');
@@ -1276,10 +1320,6 @@ export class MenusOverlay {
     const avatarWrap = document.createElement('span');
     avatarWrap.className = 'kb-char-avatar';
     avatarWrap.innerHTML = getCharacterAvatarSvg(ch, 44);
-    if (!unlocked) {
-      const lockBadge = createSvgIcon(getUiIconSvg('lock', 12), 'kb-char-lock-badge');
-      avatarWrap.appendChild(lockBadge);
-    }
 
     const meta = document.createElement('div');
     meta.className = 'kb-char-meta';
@@ -1301,8 +1341,19 @@ export class MenusOverlay {
     top.append(avatarWrap, meta);
 
     const passive = document.createElement('div');
-    passive.className = 'kb-char-passive';
-    passive.textContent = unlocked ? ch.passive.name : 'QUEST LOCKED';
+    if (unlocked) {
+      passive.className = 'kb-char-passive';
+      passive.textContent = ch.passive.name;
+    } else {
+      // Locked: darkened silhouette portrait, a corner padlock badge pinned to the card frame
+      // (never inside the text flow) and a full-width bottom ribbon, so nothing can collide.
+      passive.className = 'kb-char-lock-ribbon';
+      passive.textContent = 'QUEST LOCKED';
+      card.setAttribute('aria-label', `${ch.displayName} (quest locked)`);
+      const lockBadge = createSvgIcon(getUiIconSvg('lock', 11), 'kb-char-lock-badge');
+      lockBadge.setAttribute('aria-hidden', 'true');
+      card.appendChild(lockBadge);
+    }
 
     card.append(top, passive);
     card.addEventListener('click', () => {
@@ -1568,25 +1619,59 @@ export class MenusOverlay {
       const main = document.createElement('div');
       main.className = 'kb-offer-main';
 
+      // Rarity banner riding the top frame edge (Common steel → Quest crimson)
+      const banner = document.createElement('span');
+      banner.className = 'kb-offer-banner';
+      banner.textContent = this.banishArmed ? 'BANISH' : choice.rarity.toUpperCase();
+
       const top = document.createElement('div');
       top.className = 'kb-offer-top';
-      const rarity = document.createElement('span');
-      rarity.className = 'kb-offer-rarity';
-      const catLabel =
-        choice.category === 'duplicate_item'
-          ? 'CLONE'
-          : choice.category === 'stat_blessing'
-            ? isBalance
-              ? 'TRADE'
-              : 'BLESSING'
-            : choice.category.replace('_', ' ');
-      rarity.textContent = `${choice.rarity} • ${catLabel}`;
-      top.appendChild(rarity);
+      const tags = document.createElement('div');
+      tags.className = 'kb-offer-tags';
+      const ownedWeapon = state?.player.weapons.find((w) => w.weaponId === choice.refId);
+      const ownedTome = state?.player.tomes.find((t) => t.tomeId === choice.refId);
+      const ownedItemStacks =
+        state?.player.items.find((it) => it.itemId === choice.refId)?.stacks ?? 0;
+      let catLabel: string;
+      let isNew = false;
+      switch (choice.category) {
+        case 'weapon':
+          isNew = !ownedWeapon && (choice.nextLevel ?? 1) <= 1;
+          catLabel = isNew ? 'NEW WEAPON' : 'WEAPON UP';
+          break;
+        case 'tome':
+          isNew = !ownedTome && (choice.nextLevel ?? 1) <= 1;
+          catLabel = isNew ? 'NEW TOME' : 'TOME UP';
+          break;
+        case 'item':
+          isNew = ownedItemStacks <= 0;
+          catLabel = isNew ? 'NEW ITEM' : 'ITEM STACK';
+          break;
+        case 'duplicate_item':
+          catLabel = 'CLONE';
+          break;
+        default:
+          catLabel = isBalance ? 'TRADE' : 'BLESSING';
+          break;
+      }
+      const catTag = document.createElement('span');
+      catTag.className = isNew ? 'kb-offer-tag kb-offer-tag--new' : 'kb-offer-tag';
+      catTag.textContent = catLabel;
+      tags.appendChild(catTag);
+      if (state && this.isSynergyChoice(choice, view)) {
+        const syn = document.createElement('span');
+        syn.className = 'kb-offer-tag kb-offer-tag--synergy';
+        syn.textContent = 'SYNERGY';
+        syn.title = 'Matches the element of your current build';
+        tags.appendChild(syn);
+      }
+      top.appendChild(tags);
 
       if (view.activeDevice !== 'touch') {
         const key = document.createElement('span');
         key.className = 'kb-offer-key';
-        key.textContent = `[${i + 1}]`;
+        key.textContent = String(i + 1);
+        key.setAttribute('aria-hidden', 'true');
         top.appendChild(key);
       }
 
@@ -1603,17 +1688,17 @@ export class MenusOverlay {
       } else if (isMicrowave || choice.category === 'duplicate_item') {
         const ownedStacks =
           state?.player.items.find((it) => it.itemId === choice.refId)?.stacks ?? 1;
-        diff.textContent = `CLONE ITEM: x${ownedStacks} -> x${ownedStacks + 1}`;
+        diff.textContent = `CLONE x${ownedStacks} → x${ownedStacks + 1}`;
       } else if (choice.nextLevel !== undefined) {
         diff.textContent =
           choice.nextLevel <= 1
-            ? 'NEW UNLOCK (LV 1)'
-            : `LV ${choice.nextLevel - 1} -> LV ${choice.nextLevel}`;
+            ? 'UNLOCK AT LV 1'
+            : `LV ${choice.nextLevel - 1} → LV ${choice.nextLevel}`;
       } else if (choice.category === 'item') {
-        const ownedStacks =
-          state?.player.items.find((it) => it.itemId === choice.refId)?.stacks ?? 0;
         diff.textContent =
-          ownedStacks > 0 ? `STACK x${ownedStacks} -> x${ownedStacks + 1}` : 'NEW ITEM (+1 STACK)';
+          ownedItemStacks > 0
+            ? `STACK x${ownedItemStacks} → x${ownedItemStacks + 1}`
+            : 'FIRST STACK (x1)';
       } else if (choice.category === 'stat_blessing') {
         diff.textContent = isBalance ? 'PERMANENT STAT TRADE' : 'PERMANENT BLESSING';
       } else {
@@ -1624,7 +1709,20 @@ export class MenusOverlay {
       desc.className = 'kb-offer-desc';
       desc.textContent = choice.description;
 
-      main.append(top, name, diff, desc);
+      main.append(top, name, diff);
+      const deltas = this.banishArmed ? [] : this.collectOfferDeltas(choice, view);
+      if (deltas.length > 0) {
+        const deltaRow = document.createElement('div');
+        deltaRow.className = 'kb-offer-deltas';
+        for (const d of deltas) {
+          const chip = document.createElement('span');
+          chip.className = d.startsWith('-') ? 'kb-offer-delta is-neg' : 'kb-offer-delta';
+          chip.textContent = d;
+          deltaRow.appendChild(chip);
+        }
+        main.appendChild(deltaRow);
+      }
+      main.appendChild(desc);
 
       // Explicit Gold price tag footer on Merchant / Microwave / paid offers
       if (choice.goldCost !== undefined) {
@@ -1641,7 +1739,7 @@ export class MenusOverlay {
         main.appendChild(priceTag);
       }
 
-      card.append(medallion, main);
+      card.append(banner, medallion, main);
 
       card.addEventListener('click', () => {
         if (this.banishArmed) {
@@ -1679,13 +1777,14 @@ export class MenusOverlay {
     if (isMerchant || isMicrowave) {
       if (offer?.canReroll) {
         const refreshBtn = this.makeButton(
-          `REFRESH (${rerolls})`,
+          'REFRESH',
           'draft-reroll',
-          'kb-btn--sm kb-btn--accent',
+          'kb-btn--sm kb-btn--accent kb-btn--action',
           () => this.callbacks.onRerollDraft(),
           'refresh',
         );
         refreshBtn.disabled = rerolls <= 0;
+        this.appendChargeBadge(refreshBtn, rerolls);
         actions.appendChild(refreshBtn);
       }
 
@@ -1693,7 +1792,7 @@ export class MenusOverlay {
       const leaveBtn = this.makeButton(
         leaveLabel,
         'draft-leave',
-        'kb-btn--sm',
+        'kb-btn--sm kb-btn--action',
         () => {
           this.banishArmed = false;
           this.callbacks.onSkipDraft();
@@ -1706,9 +1805,9 @@ export class MenusOverlay {
       actions.appendChild(leaveBtn);
     } else {
       const refreshBtn = this.makeButton(
-        `REFRESH (${rerolls})`,
+        'REFRESH',
         'draft-reroll',
-        'kb-btn--sm kb-btn--accent',
+        'kb-btn--sm kb-btn--accent kb-btn--action',
         () => {
           this.banishArmed = false;
           this.callbacks.onRerollDraft();
@@ -1716,11 +1815,12 @@ export class MenusOverlay {
         'refresh',
       );
       refreshBtn.disabled = !offer?.canReroll || rerolls <= 0;
+      this.appendChargeBadge(refreshBtn, rerolls);
 
       const skipBtn = this.makeButton(
-        `SKIP (${skips})`,
+        'SKIP',
         'draft-skip',
-        'kb-btn--sm',
+        'kb-btn--sm kb-btn--action',
         () => {
           this.banishArmed = false;
           this.callbacks.onSkipDraft();
@@ -1728,11 +1828,12 @@ export class MenusOverlay {
         'skip',
       );
       skipBtn.disabled = !offer?.canSkip || skips <= 0;
+      this.appendChargeBadge(skipBtn, skips);
 
       const banishBtn = this.makeButton(
-        this.banishArmed ? 'CANCEL' : `BANISH (${banishes})`,
+        this.banishArmed ? 'CANCEL BANISH' : 'BANISH',
         'draft-banish',
-        'kb-btn--sm kb-btn--danger',
+        'kb-btn--sm kb-btn--danger kb-btn--action',
         () => {
           this.banishArmed = !this.banishArmed;
           this.lastSignature = '';
@@ -1743,6 +1844,7 @@ export class MenusOverlay {
         'banish',
       );
       banishBtn.disabled = !this.banishArmed && (!offer?.canBanish || banishes <= 0);
+      if (!this.banishArmed) this.appendChargeBadge(banishBtn, banishes);
 
       actions.append(refreshBtn, skipBtn, banishBtn);
     }
@@ -1828,7 +1930,45 @@ export class MenusOverlay {
     header.append(title, headerBadges);
 
     const body = document.createElement('div');
-    body.className = 'kb-modal-body';
+    body.className = 'kb-modal-body kb-modal-body--compact';
+
+    // Category filter tabs (ALL / CLAIMABLE / IN PROGRESS / CLAIMED)
+    const progressCount = enriched.length - readyCount - claimedCount;
+    const filter = this.questFilter;
+    const tabBar = document.createElement('div');
+    tabBar.className = 'kb-tab-bar';
+    tabBar.setAttribute('role', 'tablist');
+    const questTabs: readonly { key: QuestFilter; label: string; count: number }[] = [
+      { key: 'all', label: 'ALL', count: enriched.length },
+      { key: 'ready', label: 'CLAIMABLE', count: readyCount },
+      { key: 'progress', label: 'IN PROGRESS', count: progressCount },
+      { key: 'claimed', label: 'CLAIMED', count: claimedCount },
+    ];
+    for (const t of questTabs) {
+      const tabBtn = this.makeTabButton(
+        t.label,
+        t.count,
+        `quest-tab-${t.key}`,
+        filter === t.key,
+        () => {
+          this.questFilter = t.key;
+          this.lastSignature = '';
+          if (this.render(view)) this.onRerenderCallback?.();
+        },
+      );
+      tabBar.appendChild(tabBtn);
+    }
+    body.appendChild(tabBar);
+
+    const visible = enriched.filter((e) =>
+      filter === 'all'
+        ? true
+        : filter === 'ready'
+          ? e.ready
+          : filter === 'claimed'
+            ? e.claimed
+            : !e.ready && !e.claimed,
+    );
 
     const list = document.createElement('div');
     list.className = 'kb-quest-list';
@@ -1836,7 +1976,7 @@ export class MenusOverlay {
 
     let defaultAssigned = false;
 
-    for (const item of enriched) {
+    for (const item of visible) {
       const { quest, current, claimed, ready } = item;
       const card = document.createElement('div');
       card.className = 'kb-quest-card';
@@ -1921,10 +2061,17 @@ export class MenusOverlay {
       list.appendChild(card);
     }
 
-    if (enriched.length === 0) {
+    if (visible.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'kb-encounter-note';
-      empty.textContent = 'No quests registered in catalog.';
+      empty.textContent =
+        enriched.length === 0
+          ? 'No quests registered in catalog.'
+          : filter === 'ready'
+            ? 'Nothing to claim yet. Finish a milestone in a run to fill this tab.'
+            : filter === 'claimed'
+              ? 'No rewards claimed yet. Claimable quests show up in the CLAIMABLE tab.'
+              : 'Every quest here is finished. Check the CLAIMABLE tab.';
       list.appendChild(empty);
     }
 
@@ -2004,8 +2151,8 @@ export class MenusOverlay {
       name.className = 'kb-char-name';
       name.textContent = upg.displayName;
       const rankText = document.createElement('div');
-      rankText.className = 'kb-char-weapon';
-      rankText.textContent = `RANK ${rank} / ${upg.maxRank}`;
+      rankText.className = maxed ? 'kb-shop-rank is-maxed' : 'kb-shop-rank';
+      rankText.textContent = maxed ? 'FULLY UPGRADED' : `NEXT RANK: ${cost} SILVER`;
       headText.append(name, rankText);
       cardHead.append(iconBox, headText);
 
@@ -2017,15 +2164,27 @@ export class MenusOverlay {
       preview.className = rank > 0 ? 'kb-shop-preview is-active' : 'kb-shop-preview';
       preview.textContent = formatShopEffectPreview(upg, rank);
 
-      const pips = document.createElement('div');
-      pips.className = 'kb-shop-pips';
-      const displayPips = Math.min(10, upg.maxRank);
-      for (let i = 0; i < displayPips; i++) {
-        const pip = document.createElement('span');
-        pip.className = 'kb-shop-pip';
-        if (i < rank) pip.classList.add('is-filled');
-        pips.appendChild(pip);
+      // Segmented level meter: exactly one segment per rank (1, 2, 6 or 20), so the meter
+      // always agrees with "LV X / maxRank" — no more 10 pips for a 20-rank upgrade.
+      const meter = document.createElement('div');
+      meter.className = 'kb-shop-meter';
+      meter.setAttribute('role', 'meter');
+      meter.setAttribute('aria-valuemin', '0');
+      meter.setAttribute('aria-valuemax', String(upg.maxRank));
+      meter.setAttribute('aria-valuenow', String(rank));
+      meter.setAttribute('data-kb-shop-meter', upg.id);
+      const segs = document.createElement('div');
+      segs.className = upg.maxRank > 10 ? 'kb-shop-segs is-dense' : 'kb-shop-segs';
+      for (let i = 0; i < upg.maxRank; i++) {
+        const seg = document.createElement('span');
+        seg.className = i < rank ? 'kb-shop-seg is-filled' : 'kb-shop-seg';
+        segs.appendChild(seg);
       }
+      const meterLabel = document.createElement('span');
+      meterLabel.className = 'kb-shop-meter-label';
+      meterLabel.textContent = `LV ${Math.min(rank, upg.maxRank)} / ${upg.maxRank}`;
+      meter.append(segs, meterLabel);
+      const pips = meter;
 
       const btnRow = document.createElement('div');
       btnRow.className = 'kb-shop-actions';
@@ -2173,19 +2332,19 @@ export class MenusOverlay {
     body.className = 'kb-modal-body';
 
     const tabBar = document.createElement('div');
-    tabBar.style.display = 'flex';
-    tabBar.style.gap = '8px';
-    tabBar.style.marginBottom = '10px';
+    tabBar.className = 'kb-tab-bar';
+    tabBar.setAttribute('role', 'tablist');
     const tabs: readonly { key: 'weapon' | 'tome' | 'item'; label: string }[] = [
       { key: 'weapon', label: 'WEAPONS' },
       { key: 'tome', label: 'TOMES' },
       { key: 'item', label: 'ITEMS' },
     ];
     for (const t of tabs) {
-      const btn = this.makeButton(
+      const btn = this.makeTabButton(
         t.label,
+        t.key === tab ? activeCount : null,
         `toggler-tab-${t.key}`,
-        tab === t.key ? 'kb-btn--sm kb-btn--primary' : 'kb-btn--sm',
+        tab === t.key,
         () => {
           this.togglerTab = t.key;
           this.togglerNotice = '';
@@ -2204,17 +2363,13 @@ export class MenusOverlay {
 
     if (this.togglerNotice) {
       const notice = document.createElement('div');
-      notice.className = 'kb-hint-bar';
-      notice.style.color = '#fbbf24';
-      notice.style.marginBottom = '8px';
+      notice.className = 'kb-hint-bar kb-toggler-notice';
       notice.textContent = this.togglerNotice;
       body.appendChild(notice);
     }
 
     const listGrid = document.createElement('div');
-    listGrid.className = 'kb-shop-grid';
-    listGrid.style.maxHeight = '48vh';
-    listGrid.style.overflowY = 'auto';
+    listGrid.className = 'kb-shop-grid kb-toggler-grid';
 
     for (const entry of entries) {
       const isEnabled = !disabledSet.has(entry.id);
@@ -2237,21 +2392,17 @@ export class MenusOverlay {
       );
       rowBtn.setAttribute('data-kb-toggler-id', entry.id);
       rowBtn.setAttribute('data-kb-toggler-enabled', String(isEnabled));
-      rowBtn.style.display = 'flex';
-      rowBtn.style.alignItems = 'center';
-      rowBtn.style.justifyContent = 'space-between';
-      rowBtn.style.gap = '6px';
+      rowBtn.classList.add('kb-toggler-row');
+      rowBtn.setAttribute('aria-pressed', String(isEnabled));
       rowBtn.replaceChildren();
 
       const left = document.createElement('span');
-      left.style.display = 'inline-flex';
-      left.style.alignItems = 'center';
-      left.style.gap = '6px';
+      left.className = 'kb-toggler-row-name';
       left.append(createSvgIcon(entry.iconSvg, 'kb-badge-icon'), document.createTextNode(entry.name));
 
       const right = document.createElement('span');
+      right.className = 'kb-toggler-row-state';
       right.textContent = isEnabled ? 'ON' : 'OFF';
-      right.style.opacity = isEnabled ? '1' : '0.6';
 
       rowBtn.append(left, right);
       listGrid.appendChild(rowBtn);
@@ -2296,7 +2447,9 @@ export class MenusOverlay {
   // --------------------------------------------------------------------------
   private renderPauseMenu(view: MenusViewState): HTMLElement {
     const modal = document.createElement('div');
-    modal.className = 'kb-panel--gothic kb-modal kb-modal--narrow';
+    modal.className = view.state
+      ? 'kb-panel--gothic kb-modal kb-modal--pause'
+      : 'kb-panel--gothic kb-modal kb-modal--narrow';
 
     const header = document.createElement('div');
     header.className = 'kb-modal-header';
@@ -2314,29 +2467,34 @@ export class MenusOverlay {
     header.append(title, stageBadge);
 
     const body = document.createElement('div');
-    body.className = 'kb-modal-body';
+    body.className = view.state ? 'kb-modal-body kb-pause-body' : 'kb-modal-body';
+
+    // Right-hand side dock: run tiles, boombox, and the resume / exit actions
+    const side = document.createElement('div');
+    side.className = 'kb-pause-side';
 
     if (view.state) {
+      body.appendChild(this.renderBuildInspector(view.state, view.catalog));
       const mini = document.createElement('div');
-      mini.className = 'kb-summary-stats';
+      mini.className = 'kb-pause-tiles';
       mini.append(
         this.makeSummaryTile('TIME', formatClock(view.state.simTimeSec)),
+        this.makeSummaryTile('LEVEL', String(view.state.player.level)),
         this.makeSummaryTile('KILLS', String(view.state.player.kills)),
         this.makeSummaryTile('GOLD', String(Math.floor(view.state.player.gold))),
       );
-      body.appendChild(mini);
+      side.appendChild(mini);
     }
 
     // Boombox Track Selector right inside Pause Menu
-    body.appendChild(this.renderBoomboxRow(view, 'pause-boombox'));
+    side.appendChild(this.renderBoomboxRow(view, 'pause-boombox'));
 
     const nav = document.createElement('div');
-    nav.className = 'kb-title-nav';
-    nav.style.width = '100%';
+    nav.className = 'kb-title-nav kb-pause-nav';
     const resumeBtn = this.makeButton(
       'RESUME',
       'pause-resume',
-      'kb-btn--primary',
+      'kb-btn--primary kb-btn--resume',
       () => this.callbacks.onResume(),
       'play',
     );
@@ -2365,10 +2523,152 @@ export class MenusOverlay {
         'back',
       ),
     );
-    body.appendChild(nav);
+    side.appendChild(nav);
+    body.appendChild(side);
 
     modal.append(header, body);
     return modal;
+  }
+
+  /**
+   * Pause-screen Current Build Inspector: equipped weapons & tomes with levels, collected
+   * items with stack counts, and the key live combat stats, all read from the paused SimState.
+   */
+  private renderBuildInspector(
+    state: Readonly<SimState>,
+    catalog: Readonly<GameCatalog>,
+  ): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'kb-build-inspector';
+    wrap.setAttribute('data-kb-build-inspector', 'true');
+    const p = state.player;
+    const st = p.stats;
+
+    const section = (label: string, count: string | null): [HTMLDivElement, HTMLDivElement] => {
+      const sec = document.createElement('div');
+      sec.className = 'kb-build-sec';
+      const head = document.createElement('div');
+      head.className = 'kb-section-label';
+      head.textContent = count ? `${label} (${count})` : label;
+      const grid = document.createElement('div');
+      grid.className = 'kb-build-grid';
+      sec.append(head, grid);
+      wrap.appendChild(sec);
+      return [sec, grid];
+    };
+
+    const makeSlot = (
+      iconSvg: string,
+      name: string,
+      badge: string,
+      tint: string,
+      extraClass = '',
+    ): HTMLDivElement => {
+      const slot = document.createElement('div');
+      slot.className = extraClass ? `kb-build-slot ${extraClass}` : 'kb-build-slot';
+      slot.style.setProperty('--kb-slot-tint', tint);
+      slot.title = name;
+      const n = document.createElement('span');
+      n.className = 'kb-build-slot-name';
+      n.textContent = name;
+      const b = document.createElement('span');
+      b.className = 'kb-build-slot-badge';
+      b.textContent = badge;
+      slot.append(createSvgIcon(iconSvg, 'kb-build-slot-icon'), n, b);
+      return slot;
+    };
+
+    const empty = (text: string): HTMLDivElement => {
+      const e = document.createElement('div');
+      e.className = 'kb-build-empty';
+      e.textContent = text;
+      return e;
+    };
+
+    // Weapons
+    const [, wGrid] = section('WEAPONS', String(p.weapons.length));
+    for (const w of p.weapons) {
+      const def = catalog.weapons.find((d) => d.id === w.weaponId);
+      const col = ELEMENT_COLORS[def?.element ?? 'Physical'] ?? '#fbbf24';
+      wGrid.appendChild(
+        makeSlot(
+          getWeaponIconSvg(w.weaponId, col, 18),
+          def?.displayName ?? w.weaponId,
+          w.stolenByPylonId !== null ? 'STOLEN' : `LV ${w.level}`,
+          col,
+          w.stolenByPylonId !== null ? 'is-stolen' : '',
+        ),
+      );
+    }
+    if (p.weapons.length === 0) wGrid.appendChild(empty('No weapons equipped.'));
+
+    // Tomes
+    const [, tGrid] = section('TOMES', String(p.tomes.length));
+    for (const t of p.tomes) {
+      const def = catalog.tomes.find((d) => d.id === t.tomeId);
+      const col = def?.colorHex ?? '#38bdf8';
+      tGrid.appendChild(
+        makeSlot(getTomeIconSvg(t.tomeId, col, 18), def?.displayName ?? t.tomeId, `LV ${t.level}`, col),
+      );
+    }
+    if (p.tomes.length === 0) tGrid.appendChild(empty('No tomes yet. Level up to draft one.'));
+
+    // Items
+    const totalStacks = p.items.reduce((sum, it) => sum + it.stacks, 0);
+    const [, iGrid] = section('ITEMS', `${p.items.length} • ${totalStacks} STACKS`);
+    iGrid.classList.add('kb-build-grid--items');
+    for (const it of p.items) {
+      const def = catalog.items.find((d) => d.id === it.itemId);
+      const rarity = def?.rarity ?? 'Common';
+      iGrid.appendChild(
+        makeSlot(
+          getItemIconSvg(it.itemId, rarity, 18),
+          def?.displayName ?? it.itemId,
+          `x${it.stacks}`,
+          RARITY_COLOR_HEX[rarity] ?? '#d6cbb8',
+        ),
+      );
+    }
+    if (p.items.length === 0) iGrid.appendChild(empty('No items yet. Open chests to collect some.'));
+
+    // Live combat stats (4 x 2)
+    const statSec = document.createElement('div');
+    statSec.className = 'kb-build-sec';
+    const statHead = document.createElement('div');
+    statHead.className = 'kb-section-label';
+    statHead.textContent = 'COMBAT STATS';
+    const statGrid = document.createElement('div');
+    statGrid.className = 'kb-build-stats';
+    const pct = (v: number): string => `${Math.round(v * 100)}%`;
+    const mult = (v: number): string => `x${v.toFixed(2)}`;
+    const armorDr = Math.min(0.85, Math.max(0, st.Armor / (st.Armor + 1)));
+    const stats: readonly [string, string, string][] = [
+      ['HP', `${Math.ceil(p.hp)}/${Math.ceil(p.maxHp)}`, 'hp'],
+      ['ARMOR', `${pct(armorDr)} DR`, 'armor'],
+      ['MOVE SPEED', pct(st.MoveSpeed), 'speed'],
+      ['DAMAGE', mult(st.DamageMultiplier), 'dmg'],
+      ['ATTACK SPEED', mult(st.AttackSpeed), 'atk'],
+      ['CRIT', pct(st.CritChance), 'crit'],
+      ['LUCK', `${st.Luck >= 0 ? '+' : ''}${pct(st.Luck)}`, 'luck'],
+      ['PICKUP', `${st.PickupRange.toFixed(1)}m`, 'pickup'],
+    ];
+    for (const [label, val, key] of stats) {
+      const cell = document.createElement('div');
+      cell.className = 'kb-build-stat';
+      cell.setAttribute('data-kb-stat', key);
+      const l = document.createElement('span');
+      l.className = 'kb-build-stat-label';
+      l.textContent = label;
+      const v = document.createElement('span');
+      v.className = 'kb-build-stat-val';
+      v.textContent = val;
+      cell.append(l, v);
+      statGrid.appendChild(cell);
+    }
+    statSec.append(statHead, statGrid);
+    wrap.insertBefore(statSec, wrap.firstChild);
+
+    return wrap;
   }
 
   // --------------------------------------------------------------------------
@@ -2502,7 +2802,7 @@ export class MenusOverlay {
     ctrlSec.className = 'kb-options-section';
     const ctrlLabel = document.createElement('div');
     ctrlLabel.className = 'kb-section-label';
-    ctrlLabel.textContent = 'AUDIO, BOOMBOX & GAMEPAD';
+    ctrlLabel.textContent = 'AUDIO & GAMEPLAY';
     ctrlSec.appendChild(ctrlLabel);
 
     ctrlSec.appendChild(
@@ -2553,7 +2853,15 @@ export class MenusOverlay {
     // Boombox Track Selector in Options
     ctrlSec.appendChild(this.renderBoomboxRow(view, 'opt-boombox'));
 
-    ctrlSec.appendChild(
+    // Section C: Mouse, Gamepad & Content
+    const inputSec = document.createElement('div');
+    inputSec.className = 'kb-options-section';
+    const inputLabel = document.createElement('div');
+    inputLabel.className = 'kb-section-label';
+    inputLabel.textContent = 'MOUSE & GAMEPAD';
+    inputSec.appendChild(inputLabel);
+
+    inputSec.appendChild(
       this.makeSliderRow(
         'MOUSE SENSITIVITY',
         'opt-mouse-sens',
@@ -2566,7 +2874,7 @@ export class MenusOverlay {
       ),
     );
 
-    ctrlSec.appendChild(
+    inputSec.appendChild(
       this.makeToggleRow('INVERT MOUSE Y', 'opt-mouse-invert', s.invertMouseY, (invertMouseY) =>
         this.callbacks.onUpdateSettings({ invertMouseY }),
       ),
@@ -2581,7 +2889,7 @@ export class MenusOverlay {
       ),
     );
 
-    ctrlSec.appendChild(
+    inputSec.appendChild(
       this.makeSliderRow(
         'GAMEPAD SENSITIVITY',
         'opt-gp-sens',
@@ -2597,7 +2905,7 @@ export class MenusOverlay {
       ),
     );
 
-    ctrlSec.appendChild(
+    inputSec.appendChild(
       this.makeSliderRow(
         'GAMEPAD DEADZONE',
         'opt-gp-deadzone',
@@ -2613,7 +2921,7 @@ export class MenusOverlay {
       ),
     );
 
-    ctrlSec.appendChild(
+    inputSec.appendChild(
       this.makeToggleRow('GAMEPAD INVERT Y', 'opt-gp-invert', s.gamepad.invertY, (invertY) =>
         this.callbacks.onUpdateSettings({
           gamepad: { ...s.gamepad, invertY },
@@ -2621,7 +2929,7 @@ export class MenusOverlay {
       ),
     );
 
-    ctrlSec.appendChild(
+    inputSec.appendChild(
       this.makeToggleRow('GAMEPAD RUMBLE', 'opt-gp-rumble', s.gamepad.vibration, (vibration) =>
         this.callbacks.onUpdateSettings({
           gamepad: { ...s.gamepad, vibration },
@@ -2651,7 +2959,7 @@ export class MenusOverlay {
       },
     );
     recalRow.append(recalLbl, recalBtn);
-    ctrlSec.appendChild(recalRow);
+    inputSec.appendChild(recalRow);
 
     ctrlSec.appendChild(
       this.makeToggleRow('UNLOCK ALL CONTENT', 'opt-unlock-all', s.unlockAll, (unlockAll) =>
@@ -2659,7 +2967,7 @@ export class MenusOverlay {
       ),
     );
 
-    grid.append(displaySec, ctrlSec);
+    grid.append(displaySec, ctrlSec, inputSec);
     body.appendChild(grid);
 
     const footer = document.createElement('div');
@@ -2817,16 +3125,22 @@ export class MenusOverlay {
     header.append(title, charBadge);
 
     const body = document.createElement('div');
-    body.className = 'kb-modal-body';
+    body.className = 'kb-modal-body kb-modal-body--compact';
+    modal.classList.add('kb-modal--summary');
+    modal.setAttribute('data-kb-outcome', isVictory ? 'victory' : 'game_over');
 
+    // Balanced 4 x 2 run-summary board (always exactly 8 tiles)
     const statsGrid = document.createElement('div');
-    statsGrid.className = 'kb-summary-stats';
+    statsGrid.className = 'kb-summary-board';
     if (state) {
       statsGrid.append(
         this.makeSummaryTile('TIME', formatClock(state.simTimeSec)),
         this.makeSummaryTile('LEVEL', String(state.player.level)),
         this.makeSummaryTile('KILLS', String(state.summary.enemiesKilled || state.player.kills)),
-        this.makeSummaryTile('SILVER EARNED', `+${state.player.silverEarned}`),
+        this.makeSummaryTile(
+          'ELITES / BOSSES',
+          `${state.summary.elitesKilled} / ${state.summary.bossesKilled}`,
+        ),
         this.makeSummaryTile('HIGHEST HIT', formatDmg(state.summary.highestSingleHit)),
         this.makeSummaryTile('TOP SPEED', `${state.summary.topSpeedReached.toFixed(1)} m/s`),
         this.makeSummaryTile('MAX BHOP', `x${state.summary.longestBhopStreak}`),
@@ -2835,8 +3149,37 @@ export class MenusOverlay {
           `${state.summary.critsLanded} / ${state.summary.bonkersLanded}`,
         ),
       );
+      body.appendChild(statsGrid);
+
+      // Rewards callout strip: silver earned + quests now ready to claim
+      const claimedSet = new Set(view.save.claimedQuests);
+      let readyQuests = 0;
+      for (const q of view.catalog.quests) {
+        if (!claimedSet.has(q.id) && getQuestMetricValue(view.save, q.metricKey) >= q.targetValue) {
+          readyQuests += 1;
+        }
+      }
+      const rewards = document.createElement('div');
+      rewards.className = 'kb-summary-rewards';
+      const silverCallout = document.createElement('div');
+      silverCallout.className = 'kb-reward-callout kb-reward-callout--silver';
+      silverCallout.append(
+        createSvgIcon(getUiIconSvg('silver', 22), 'kb-reward-icon'),
+        this.makeRewardText(`+${state.player.silverEarned}`, 'SILVER EARNED'),
+      );
+      const questCallout = document.createElement('div');
+      questCallout.className =
+        readyQuests > 0 ? 'kb-reward-callout kb-reward-callout--quest' : 'kb-reward-callout';
+      questCallout.append(
+        createSvgIcon(getUiIconSvg('trophy', 22), 'kb-reward-icon'),
+        this.makeRewardText(
+          String(readyQuests),
+          readyQuests === 1 ? 'QUEST READY TO CLAIM' : 'QUESTS READY TO CLAIM',
+        ),
+      );
+      rewards.append(silverCallout, questCallout);
+      body.appendChild(rewards);
     }
-    body.appendChild(statsGrid);
 
     // Per-Weapon Damage Breakdown
     const dmgHeading = document.createElement('div');
@@ -2891,29 +3234,128 @@ export class MenusOverlay {
     body.append(dmgHeading, dmgList);
 
     const footer = document.createElement('div');
-    footer.className = 'kb-modal-footer';
+    footer.className = 'kb-modal-footer kb-summary-footer';
     const replayBtn = this.makeButton(
-      'PLAY AGAIN',
+      'RETRY',
       'summary-replay',
-      'kb-btn--primary',
+      'kb-btn--primary kb-btn--retry',
       () => this.callbacks.onRestartRun(),
       'play',
     );
     replayBtn.setAttribute('data-kb-focus-default', 'true');
-    footer.append(
+    const secondary = document.createElement('div');
+    secondary.className = 'kb-summary-secondary';
+    secondary.append(
       this.makeButton(
-        'TITLE SCREEN',
+        'TITLE',
         'summary-title',
         '',
         () => this.callbacks.onBackToTitle(),
         'back',
       ),
+      this.makeButton(
+        'FIGHTER SELECT',
+        'summary-fighters',
+        '',
+        () => {
+          // Rebuild the title preview backdrop first, then land on Fighter & Arena select.
+          this.callbacks.onBackToTitle();
+          this.callbacks.onOpenCharacters();
+        },
+        'fighters',
+      ),
       this.makeButton('META SHOP', 'summary-shop', '', () => this.callbacks.onOpenShop(), 'shop'),
-      replayBtn,
     );
+    footer.append(secondary, replayBtn);
 
     modal.append(header, body, footer);
     return modal;
+  }
+
+  /** Category tab pill with a live count chip (Quests filters, Pool Toggler tabs). */
+  private makeTabButton(
+    label: string,
+    count: number | null,
+    focusId: string,
+    active: boolean,
+    onClick: () => void,
+  ): HTMLButtonElement {
+    const btn = this.makeButton(label, focusId, active ? 'kb-tab is-active' : 'kb-tab', onClick);
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', String(active));
+    if (count !== null) {
+      const c = document.createElement('span');
+      c.className = 'kb-tab-count';
+      c.textContent = String(count);
+      btn.appendChild(c);
+    }
+    return btn;
+  }
+
+  /** Small round remaining-charge counter riding the right edge of a draft action pill. */
+  private appendChargeBadge(btn: HTMLButtonElement, charges: number): void {
+    const badge = document.createElement('span');
+    badge.className = charges > 0 ? 'kb-charge' : 'kb-charge is-empty';
+    badge.textContent = String(Math.max(0, charges));
+    badge.setAttribute('aria-label', `${Math.max(0, charges)} left`);
+    btn.appendChild(badge);
+  }
+
+  /** Element synergy: offered weapon/tome element matches an owned element tome/weapon. */
+  private isSynergyChoice(choice: DraftOfferChoice, view: MenusViewState): boolean {
+    const player = view.state?.player;
+    if (!player) return false;
+    const elementTomeStat = (el: string): string => `${el}DamageMultiplier`;
+    if (choice.category === 'weapon') {
+      const el = view.catalog.weapons.find((w) => w.id === choice.refId)?.element;
+      if (!el || el === 'Physical') return false;
+      return player.tomes.some(
+        (t) => view.catalog.tomes.find((d) => d.id === t.tomeId)?.stat === elementTomeStat(el),
+      );
+    }
+    if (choice.category === 'tome') {
+      const stat = view.catalog.tomes.find((t) => t.id === choice.refId)?.stat;
+      if (!stat) return false;
+      return player.weapons.some((w) => {
+        const el = view.catalog.weapons.find((d) => d.id === w.weaponId)?.element;
+        return Boolean(el && el !== 'Physical' && stat === elementTomeStat(el));
+      });
+    }
+    return false;
+  }
+
+  /** Scannable green ▲ stat-delta callouts for weapon rolls and tome levels. */
+  private collectOfferDeltas(choice: DraftOfferChoice, view: MenusViewState): string[] {
+    const out: string[] = [];
+    if (choice.upgradeRolls && choice.upgradeRolls.length > 0) {
+      for (const roll of choice.upgradeRolls.slice(0, 3)) {
+        if (roll.label) out.push(roll.label);
+      }
+      return out;
+    }
+    if (choice.category === 'tome') {
+      const def = view.catalog.tomes.find((t) => t.id === choice.refId);
+      if (def && def.deltaPerLevel !== 0) {
+        out.push(formatStatChip(def.stat, def.deltaPerLevel));
+        if (def.secondaryStat && def.secondaryStat.deltaPerLevel !== 0) {
+          out.push(formatStatChip(def.secondaryStat.stat, def.secondaryStat.deltaPerLevel));
+        }
+      }
+    }
+    return out;
+  }
+
+  private makeRewardText(value: string, label: string): HTMLSpanElement {
+    const wrap = document.createElement('span');
+    wrap.className = 'kb-reward-text';
+    const v = document.createElement('span');
+    v.className = 'kb-reward-val';
+    v.textContent = value;
+    const l = document.createElement('span');
+    l.className = 'kb-reward-label';
+    l.textContent = label;
+    wrap.append(v, l);
+    return wrap;
   }
 
   private makeSummaryTile(label: string, val: string): HTMLDivElement {
