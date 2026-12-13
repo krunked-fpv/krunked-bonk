@@ -158,6 +158,7 @@ export class GameApp {
   private activeLoadedMapKey = '';
   private customPackName: string | null = null;
   private debugDrawerOpen = false;
+  private unsubscribePointerLock: (() => void) | null = null;
   /** Lit Darkness Lamp count last frame (lamps emit no SimEvent; audio diffs state) */
   private lastLitLampCount = 0;
   private lastLampTotal = 0;
@@ -177,6 +178,7 @@ export class GameApp {
         this.audio.unlock();
         this.audio.playSfx('ui_confirm');
         this.startNewRun();
+        this.requestGameplayPointerLock();
       },
       onOpenCharacters: () => {
         this.audio.unlock();
@@ -243,18 +245,21 @@ export class GameApp {
         this.audio.unlock();
         this.audio.playSfx('ui_confirm');
         this.startNewRun();
+        this.requestGameplayPointerLock();
       },
       onResume: () => {
         this.audio.playSfx('ui_confirm');
         if (this.sim.getState().phase === 'paused') {
           this.sim.setPhase('playing');
           this.syncInputAndAudioForPhase();
+          this.requestGameplayPointerLock();
         }
       },
       onRestartRun: () => {
         this.audio.unlock();
         this.audio.playSfx('ui_confirm');
         this.startNewRun();
+        this.requestGameplayPointerLock();
       },
       onAbandonRun: () => {
         this.audio.playSfx('ui_cancel');
@@ -266,6 +271,7 @@ export class GameApp {
         const evs = this.sim.applyDraftChoice(choiceIndex);
         this.dispatchSimEvents(evs);
         this.syncInputAndAudioForPhase();
+        this.requestGameplayPointerLock();
       },
       onRerollDraft: () => {
         this.audio.playSfx('ui_reroll');
@@ -282,6 +288,7 @@ export class GameApp {
         const evs = this.sim.skipDraft();
         this.dispatchSimEvents(evs);
         this.syncInputAndAudioForPhase();
+        this.requestGameplayPointerLock();
       },
       onBuyShopUpgrade: (upgradeId: ShopUpgradeId) => {
         const def = getShopUpgradeById(upgradeId);
@@ -354,9 +361,16 @@ export class GameApp {
     this.renderer.mount(container, settings);
     this.ui.mount(container);
     this.input.attach(container);
+    this.input.setPointerLockTarget(this.renderer.getCanvas());
     this.input.setCalibration(settings.gamepad);
     this.input.setMouseSettings(settings.mouseSensitivity, settings.invertMouseY);
     this.input.setPointerLockAllowed(false);
+    this.unsubscribePointerLock = this.input.onPointerLockChange((locked) => {
+      if (!locked) {
+        this.lastFireHeld = false;
+      }
+      this.ui.setPointerLockPromptVisible(this.shouldShowPointerLockPrompt());
+    });
 
     this.audio.init();
     this.audio.setSettings(settings);
@@ -391,6 +405,8 @@ export class GameApp {
     window.removeEventListener('resize', this.handleWindowResize);
     this.uninstallErrorTracking();
     this.container?.removeEventListener('pointerdown', this.handleContainerPointerDown);
+    this.unsubscribePointerLock?.();
+    this.unsubscribePointerLock = null;
     this.input.detach();
     this.ui.dispose();
     this.audio.dispose();
@@ -415,6 +431,7 @@ export class GameApp {
         this.renderer.setLiveLookAngles(liveLook.yaw, liveLook.pitch);
       }
     }
+    this.ui.setPointerLockPromptVisible(this.shouldShowPointerLockPrompt());
   }
 
   public getPerfMetrics(): DebugPerfMetrics {
@@ -1043,6 +1060,7 @@ export class GameApp {
       boomboxTracks: this.audio.getAvailableBoomboxTracks(),
       perf: this.getPerfMetrics(),
       fireHeld: this.lastFireHeld,
+      showPointerLockPrompt: this.shouldShowPointerLockPrompt(),
       maxWeaponSlots: getMaxWeaponSlots(save.shopLevels, challenge),
       maxTomeSlots: getMaxTomeSlots(save.shopLevels, challenge),
     });
@@ -1177,6 +1195,10 @@ export class GameApp {
       }
 
       if (ev.type === 'phase_changed') {
+        // Forward every phase transition in exact sim-event order so back-to-back Level-Up
+        // replacements (level_up -> playing -> level_up in one applyDraftChoice/skipDraft call)
+        // reliably re-arm the 350ms draft input grace on both Keyboard/Mouse and Gamepad.
+        this.input.notifyPhase(ev.to, ev.from === ev.to);
         if (ev.to === 'victory') {
           this.recordRunOutcomeIfNeeded(true);
         } else if (ev.to === 'game_over') {
@@ -1260,6 +1282,22 @@ export class GameApp {
     }
   }
 
+  private shouldShowPointerLockPrompt(): boolean {
+    return (
+      this.sim.getState().phase === 'playing' &&
+      !this.debugDrawerOpen &&
+      this.input.getActiveDevice() === 'keyboard_mouse' &&
+      !this.input.isPointerLocked()
+    );
+  }
+
+  private requestGameplayPointerLock(): void {
+    if (this.sim.getState().phase !== 'playing') return;
+    if (this.debugDrawerOpen) return;
+    if (this.input.isTouchOverlayVisible()) return;
+    this.input.requestPointerLock();
+  }
+
   private syncInputAndAudioForPhase(): void {
     const phase = this.sim.getState().phase;
     // Modal open hook: start the draft input grace window the instant a Level-Up/encounter opens
@@ -1269,6 +1307,7 @@ export class GameApp {
     if ((!isPlaying || this.debugDrawerOpen) && this.input.isPointerLocked()) {
       this.input.exitPointerLock();
     }
+    this.ui.setPointerLockPromptVisible(this.shouldShowPointerLockPrompt());
     this.syncMusicForCurrentState();
   }
 
@@ -1493,13 +1532,17 @@ export class GameApp {
     if (this.sim.getState().phase !== 'playing') return;
     if (this.debugDrawerOpen) return;
 
-    // Only request pointer lock when clicking the 3D canvas (not HUD/DebugDrawer buttons)
+    // Only request pointer lock when clicking the active gameplay viewport (not DebugDrawer / Menus / Touch)
     const target = ev.target;
-    if (target instanceof HTMLElement && target.closest('[data-kb-debug-drawer], [data-kb-menus]')) {
+    if (
+      target instanceof Element &&
+      target.closest('[data-kb-debug-drawer], [data-kb-menus], [data-kb-touch-overlay="true"]')
+    ) {
       return;
     }
-    if (!this.input.isPointerLocked()) {
-      this.input.requestPointerLock();
+    if (ev.button === 0 && !this.input.isPointerLocked()) {
+      this.lastFireHeld = false;
+      this.input.requestPointerLock(ev);
     }
   };
 }

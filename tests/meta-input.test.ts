@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_RENDER_SETTINGS,
   FIXED_DT,
+  FOV_DEFAULT,
+  FOV_MAX,
+  FOV_MIN,
   GAMEPAD_DEADZONE_DEFAULT,
   SAVE_STORAGE_KEY,
   SHOP_UPGRADE_IDS,
@@ -17,12 +20,13 @@ import {
   getShopUpgradeCost,
   SHOP_UPGRADES,
 } from '../src/data/index';
-import { stepFixedSimAccumulator } from '../src/app/GameApp';
+import { createGameApp, stepFixedSimAccumulator } from '../src/app/GameApp';
 import {
   computeShopUpgradeCost,
   computeTotalShopUpgradeSpent,
   createSaveManager,
   sanitizeRenderSettings,
+  sanitizeSaveData,
   type StorageLike,
 } from '../src/app/SaveManager';
 import { AudioEngine } from '../src/audio/AudioEngine';
@@ -35,7 +39,9 @@ import {
 } from '../src/audio/soundManifest';
 import { detectGamepadProfile, GamepadDriver } from '../src/input/GamepadDriver';
 import { InputManager } from '../src/input/InputManager';
+import { DRAFT_INPUT_GRACE_MS } from '../src/input/KeyboardMouseDriver';
 import { TouchOverlay } from '../src/input/TouchOverlay';
+import { computeCameraRig } from '../src/sim/camera';
 import { createSimEngine } from '../src/sim/engine';
 
 class MockStorage implements StorageLike {
@@ -231,6 +237,76 @@ describe('Meta Shop pricing & SaveManager persistence', () => {
     expect(recovered.getData().unlockedCharacters).toContain('Fox');
     expect(recovered.getData().unlockedMaps).toContain('Forest');
   });
+
+  it('defaults gameplay FOV to 80 (range 60-120 with speed kick) and performs one-time 110 -> 80 save migration', () => {
+    expect(FOV_DEFAULT).toBe(80);
+    expect(FOV_MIN).toBe(60);
+    expect(FOV_MAX).toBe(120);
+    expect(DEFAULT_RENDER_SETTINGS.fov).toBe(80);
+    expect(sanitizeRenderSettings({ fov: 60 }).fov).toBe(60);
+    expect(sanitizeRenderSettings({ fov: 50 }).fov).toBe(60);
+    expect(sanitizeRenderSettings({ fov: 130 }).fov).toBe(120);
+
+    // Dynamic speed FOV kick layers cleanly on top of 80 deg default
+    const sim = createSimEngine();
+    const st = sim.initRun({ seed: 901, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    const idleRig = computeCameraRig(st.player, st.player, 1.0, DEFAULT_RENDER_SETTINGS, null, 0, 0);
+    expect(idleRig.fovDeg).toBe(80);
+    const fastPlayer = structuredClone(st.player);
+    fastPlayer.vel.z = -24;
+    fastPlayer.movementState = 'Sliding';
+    const fastRig = computeCameraRig(fastPlayer, fastPlayer, 1.0, DEFAULT_RENDER_SETTINGS, null, 0, 0);
+    expect(fastRig.fovDeg).toBeGreaterThan(88);
+    expect(fastRig.fovDeg).toBeLessThanOrEqual(92);
+
+    // 1. Fresh save starts at FOV 80 with migration flag set; deliberate user change to 110 persists
+    const freshStorage = new MockStorage();
+    const freshMgr = createSaveManager({ storage: freshStorage });
+    expect(freshMgr.getData().settings.fov).toBe(80);
+    expect(freshMgr.getData().fovDefaultMigratedTo80).toBe(true);
+    freshMgr.updateSettings({ fov: 110 });
+    const freshReloaded = createSaveManager({ storage: freshStorage });
+    expect(freshReloaded.getData().settings.fov).toBe(110);
+
+    // 2. Existing legacy krunked_bonk_save_v1 holding old default 110 migrates cleanly to 80 ONCE
+    const legacyStorage = new MockStorage();
+    legacyStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        silver: 42,
+        settings: { fov: 110 },
+      }),
+    );
+    const sanitized = sanitizeSaveData(JSON.parse(legacyStorage.getItem(SAVE_STORAGE_KEY)!));
+    expect(sanitized.recovered).toBe(false);
+    expect(sanitized.migrated).toBe(true);
+    expect(sanitized.data.settings.fov).toBe(80);
+    expect(sanitized.data.fovDefaultMigratedTo80).toBe(true);
+
+    const migratedMgr = createSaveManager({ storage: legacyStorage });
+    expect(migratedMgr.getData().settings.fov).toBe(80);
+    expect(migratedMgr.getData().silver).toBe(42);
+    expect(legacyStorage.getItem(`${SAVE_STORAGE_KEY}_corrupt_backup`)).toBeNull();
+
+    // After one-time migration, user deliberately choosing 110 again is preserved across reload
+    migratedMgr.updateSettings({ fov: 110 });
+    const afterDeliberateChange = createSaveManager({ storage: legacyStorage });
+    expect(afterDeliberateChange.getData().settings.fov).toBe(110);
+
+    // 3. Existing legacy save with a deliberate non-110 custom FOV (e.g. 95) keeps 95 untouched
+    const customStorage = new MockStorage();
+    customStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        settings: { fov: 95 },
+      }),
+    );
+    const customMgr = createSaveManager({ storage: customStorage });
+    expect(customMgr.getData().settings.fov).toBe(95);
+    expect(customMgr.getData().fovDefaultMigratedTo80).toBe(true);
+  });
 });
 
 describe('GamepadDriver profiles, calibration, deadzone, orbit & UI navigation', () => {
@@ -267,7 +343,8 @@ describe('GamepadDriver profiles, calibration, deadzone, orbit & UI navigation',
     expect(driver.getInfo().neutralOffset.lx).toBeCloseTo(0.25, 5);
 
     // 2. Radial 0.15 deadzone & exponential right-stick orbit
-    const freshDriver = new GamepadDriver();
+    let gpClock = 1000;
+    const freshDriver = new GamepadDriver(() => gpClock);
     const zeroPad = createMockGamepad({ id: 'DualSense Wireless Controller', axes: [0, 0, 0, 0] });
     stubNavigatorGamepads([zeroPad]);
     freshDriver.calibrateNeutral(); // zero offset
@@ -296,7 +373,9 @@ describe('GamepadDriver profiles, calibration, deadzone, orbit & UI navigation',
     const fullOrbit = freshDriver.poll(0.02, 'playing');
     expect(Math.abs(fullOrbit.lookDeltaYaw)).toBeGreaterThan(Math.abs(halfOrbit.lookDeltaYaw) * 2.5);
 
-    // 3. UiNavAction generation in draft/menu phases (confirm, cancel, dpad, reroll, banish, skip)
+    // 3. UiNavAction generation in draft/menu phases after 350ms modal-open grace expires
+    freshDriver.notifyPhase('level_up');
+    gpClock += DRAFT_INPUT_GRACE_MS;
     stubNavigatorGamepads([
       createMockGamepad({
         id: 'DualSense Wireless Controller',
@@ -315,6 +394,150 @@ describe('GamepadDriver profiles, calibration, deadzone, orbit & UI navigation',
     expect(navRes.rerollPressed).toBe(true);
     expect(navRes.banishPressed).toBe(true);
     expect(navRes.skipPressed).toBe(true);
+  });
+
+  it('enforces 350ms modal-open grace + held-button/stick release guard on Gamepad and re-arms on back-to-back Level-Up', () => {
+    let clock = 2000;
+    const input = new InputManager(() => clock);
+
+    // Calibrate pad cleanly in gameplay while player is strafing right + holding Jump (A)
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0, 0, 0, 0] })]);
+    input.calibrateGamepadNeutral();
+    stubNavigatorGamepads([
+      createMockGamepad({
+        id: 'Xbox Wireless Controller',
+        axes: [0.95, 0, 0, 0],
+        pressedButtons: [0, 15], // A (confirm/jump) + D-pad Right held from combat
+      }),
+    ]);
+    input.pollFrame(0.02, 'playing');
+    expect(input.getActiveDevice()).toBe('gamepad');
+
+    // Level-Up modal opens while stick + A + D-pad Right are still held
+    expect(input.notifyPhase('level_up')).toBe(true);
+    expect(input.notifyPhase('level_up')).toBe(false); // idempotent
+
+    // Inside 350ms grace: held buttons AND fresh mashes (B/X/Y/D-pad Left) are all blocked
+    clock += 100;
+    stubNavigatorGamepads([
+      createMockGamepad({
+        id: 'Xbox Wireless Controller',
+        axes: [0.95, 0, 0, 0],
+        pressedButtons: [0, 1, 2, 14, 15],
+      }),
+    ]);
+    input.pollFrame(0.02, 'level_up');
+    expect(input.consumeUiActions()).toEqual([]);
+
+    // Release fresh mashes inside grace, re-press A at 349ms -> still blocked
+    clock = 2000 + DRAFT_INPUT_GRACE_MS - 50;
+    stubNavigatorGamepads([
+      createMockGamepad({
+        id: 'Xbox Wireless Controller',
+        axes: [0.95, 0, 0, 0],
+        pressedButtons: [15], // A released, D-pad Right & stick still carried
+      }),
+    ]);
+    input.pollFrame(0.02, 'level_up');
+    clock = 2000 + DRAFT_INPUT_GRACE_MS - 1;
+    stubNavigatorGamepads([
+      createMockGamepad({
+        id: 'Xbox Wireless Controller',
+        axes: [0.95, 0, 0, 0],
+        pressedButtons: [0, 15],
+      }),
+    ]);
+    input.pollFrame(0.02, 'level_up');
+    expect(input.consumeUiActions()).toEqual([]);
+
+    // Past 350ms boundary: still-carried stick + D-pad Right + A (pressed during grace) MUST stay blocked until released!
+    clock = 2000 + DRAFT_INPUT_GRACE_MS + 20;
+    input.pollFrame(0.02, 'level_up');
+    expect(input.consumeUiActions()).toEqual([]);
+
+    // Physically release all buttons & recenter stick
+    clock += 20;
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0, 0, 0, 0] })]);
+    input.pollFrame(0.02, 'level_up');
+    expect(input.consumeUiActions()).toEqual([]);
+
+    // Fresh flick right + fresh A press now work cleanly (and holding right in draft does NOT auto-repeat)
+    clock += 20;
+    stubNavigatorGamepads([
+      createMockGamepad({
+        id: 'Xbox Wireless Controller',
+        axes: [0.9, 0, 0, 0],
+        pressedButtons: [0],
+      }),
+    ]);
+    input.pollFrame(0.02, 'level_up');
+    expect(input.consumeUiActions()).toEqual(['right', 'confirm']);
+
+    // Encounter modal (chest_open) also gets 350ms grace
+    input.notifyPhase('playing');
+    clock += 50;
+    expect(input.notifyPhase('chest_open')).toBe(true);
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0, 0, 0, 0] })]);
+    input.pollFrame(0.02, 'chest_open');
+    clock += 50;
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', pressedButtons: [0] }),
+    ]);
+    input.pollFrame(0.02, 'chest_open');
+    expect(input.consumeUiActions()).toEqual([]);
+
+    // Back-to-back Level-Up via GameApp event stream (level_up -> playing -> level_up in one applyDraftChoice):
+    // Verify GameApp re-arms grace so an immediate follow-up Gamepad confirm is blocked for 350ms!
+    const app = createGameApp();
+    let appClock = 5000;
+    const appInput = new InputManager(() => appClock);
+    // Inject deterministic clock InputManager into headless GameApp for exact back-to-back timing check
+    (app as unknown as { input: InputManager }).input = appInput;
+    const bridge = app.getDebugBridge();
+    bridge.startRun({ seed: 777, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller', axes: [0, 0, 0, 0] })]);
+    appInput.calibrateGamepadNeutral();
+    appInput.pollFrame(0.02, 'playing');
+
+    // Grant enough XP for at least 2 consecutive level-ups
+    bridge.grantXp(500);
+    expect(bridge.getState().phase).toBe('level_up');
+    const levelAfterFirst = bridge.getState().player.level;
+
+    // Wait out Level-Up #1 grace and confirm with Gamepad A
+    appClock += DRAFT_INPUT_GRACE_MS;
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', pressedButtons: [0] }),
+    ]);
+    appInput.pollFrame(0.02, 'level_up');
+    expect(appInput.consumeUiActions()).toContain('confirm');
+
+    // Picking card 0 immediately triggers back-to-back Level-Up #2!
+    bridge.applyDraftChoice(0);
+    expect(bridge.getState().phase).toBe('level_up');
+    expect(bridge.getState().player.level).toBe(levelAfterFirst + 1);
+
+    // 100ms after Level-Up #2 replaced Level-Up #1: release & mash A -> MUST be blocked by re-armed 350ms grace!
+    appClock += 50;
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller' })]);
+    appInput.pollFrame(0.02, 'level_up');
+    appClock += 50;
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', pressedButtons: [0] }),
+    ]);
+    appInput.pollFrame(0.02, 'level_up');
+    expect(appInput.consumeUiActions()).toEqual([]);
+
+    // After re-armed 350ms grace expires + release + fresh A press -> confirms Level-Up #2 cleanly!
+    appClock += DRAFT_INPUT_GRACE_MS;
+    stubNavigatorGamepads([createMockGamepad({ id: 'Xbox Wireless Controller' })]);
+    appInput.pollFrame(0.02, 'level_up');
+    stubNavigatorGamepads([
+      createMockGamepad({ id: 'Xbox Wireless Controller', pressedButtons: [0] }),
+    ]);
+    appInput.pollFrame(0.02, 'level_up');
+    expect(appInput.consumeUiActions()).toContain('confirm');
   });
 
   it('prevents idle or drifting gamepads (pre-calibration & >0.25 drift) from hijacking KBM, auto-swaps Switch confirm/cancel, and enforces LB/RB/Y/Back bindings', () => {

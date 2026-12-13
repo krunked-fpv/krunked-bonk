@@ -31,8 +31,8 @@ export const PLAYER_CAPSULE_HEIGHT = 3.0 as const;
 export const PLAYER_CROUCH_SCALE = 0.55 as const;
 
 /** Camera & map projection constants */
-export const FOV_DEFAULT = 110 as const;
-export const FOV_MIN = 70 as const;
+export const FOV_DEFAULT = 80 as const;
+export const FOV_MIN = 60 as const;
 export const FOV_MAX = 120 as const;
 export const CAMERA_3RD_OFFSET_Z = 11.0 as const;
 export const CAMERA_3RD_OFFSET_Y = 3.2 as const;
@@ -1491,6 +1491,8 @@ export interface SaveData {
   settings: RenderSettings;
   bestRuns: RunRecord[];
   customPackEnabled: boolean;
+  /** One-time migration flag: legacy 110° default FOV migrated to 80° */
+  fovDefaultMigratedTo80?: boolean;
 }
 
 export function createDefaultSaveData(): SaveData {
@@ -1555,6 +1557,7 @@ export function createDefaultSaveData(): SaveData {
     },
     bestRuns: [],
     customPackEnabled: false,
+    fovDefaultMigratedTo80: true,
   };
 }
 

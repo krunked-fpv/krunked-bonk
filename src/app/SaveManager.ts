@@ -2,6 +2,7 @@ import {
   CAMERA_3RD_OFFSET_Z,
   CHARACTER_IDS,
   DEFAULT_RENDER_SETTINGS,
+  FOV_DEFAULT,
   FOV_MAX,
   FOV_MIN,
   GAMEPAD_DEADZONE_DEFAULT,
@@ -43,6 +44,7 @@ export interface StorageLike {
 export interface SanitizeSaveResult {
   data: SaveData;
   recovered: boolean;
+  migrated?: boolean;
   issues: string[];
 }
 
@@ -99,6 +101,7 @@ const VALID_GAMEPAD_PROFILES = new Set<string>([
 ]);
 
 const DEFAULT_MAX_LEADERBOARD = 25;
+const LEGACY_FOV_DEFAULT = 110;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -416,6 +419,18 @@ export function sanitizeSaveData(raw: unknown): SanitizeSaveResult {
       ? raw.selectedMapTier
       : defaults.selectedMapTier;
 
+  const settings = sanitizeRenderSettings(raw.settings);
+  const alreadyMigratedFov = raw.fovDefaultMigratedTo80 === true;
+  let migrated = false;
+  if (!alreadyMigratedFov) {
+    // One-time migration for pre-80° saves holding the legacy 110° default FOV.
+    // Deliberate custom FOVs (non-110) and any future user change back to 110° are preserved.
+    if (isRecord(raw.settings) && raw.settings.fov === LEGACY_FOV_DEFAULT) {
+      settings.fov = FOV_DEFAULT;
+    }
+    migrated = true;
+  }
+
   const data: SaveData = {
     version: SAVE_VERSION,
     updatedAt: stringOr(raw.updatedAt, defaults.updatedAt),
@@ -441,12 +456,13 @@ export function sanitizeSaveData(raw: unknown): SanitizeSaveResult {
     selectedMap,
     selectedMapTier,
     selectedChallenge: nullableStringOr(raw.selectedChallenge, defaults.selectedChallenge),
-    settings: sanitizeRenderSettings(raw.settings),
+    settings,
     bestRuns: bestRuns.slice(0, DEFAULT_MAX_LEADERBOARD),
     customPackEnabled: boolOr(raw.customPackEnabled, defaults.customPackEnabled),
+    fovDefaultMigratedTo80: true,
   };
 
-  return { data, recovered, issues };
+  return { data, recovered, migrated, issues };
 }
 
 class MemoryStorage implements StorageLike {
@@ -574,6 +590,8 @@ export class SaveManager {
     this.lastRecoveryIssues = result.issues;
     if (result.recovered) {
       this.backupCorruptPayload(rawText);
+      this.save();
+    } else if (result.migrated) {
       this.save();
     }
     this.emit();

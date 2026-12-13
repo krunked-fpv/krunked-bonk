@@ -468,6 +468,8 @@ export class MenusOverlay {
     const root = document.createElement('div');
     root.className = 'kb-menus';
     root.setAttribute('data-kb-menus', 'true');
+    root.setAttribute('aria-hidden', 'true');
+    root.style.pointerEvents = 'none';
     host.appendChild(root);
     this.root = root;
   }
@@ -517,6 +519,8 @@ export class MenusOverlay {
     const visible = this.isMenuPhase(view.phase);
     this.root.classList.toggle('is-visible', visible);
     this.root.classList.toggle('is-title', visible && view.phase === 'title');
+    this.root.style.pointerEvents = visible ? 'auto' : 'none';
+    this.root.setAttribute('aria-hidden', visible ? 'false' : 'true');
     if (!visible) {
       this.banishArmed = false;
       this.togglerOpen = false;
@@ -2741,7 +2745,7 @@ export class MenusOverlay {
         'opt-fov',
         FOV_MIN,
         FOV_MAX,
-        1,
+        5,
         s.fov,
         (v) => `${Math.round(v)}°`,
         (fov) => this.callbacks.onUpdateSettings({ fov }),

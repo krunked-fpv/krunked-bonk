@@ -58,6 +58,7 @@ function isTouchEmulatedMouseEvent(ev: MouseEvent): boolean {
 
 export class KeyboardMouseDriver {
   private target: HTMLElement | null = null;
+  private pointerLockTarget: HTMLElement | null = null;
   private attached = false;
 
   private readonly keysDown = new Set<string>();
@@ -91,6 +92,9 @@ export class KeyboardMouseDriver {
   private lastTouchTimestampMs = -Infinity;
 
   private onActivityCallback: (() => void) | null = null;
+  private onPointerLockChangeCallback: ((locked: boolean) => void) | null = null;
+  /** PointerEvent that initiated a re-lock click so bubbling to window never sticks fireHeld */
+  private consumedRelockEvent: Event | null = null;
 
   /** Timestamp when the current draft modal opened (-Infinity when no draft is open) */
   private draftOpenedAtMs = -Infinity;
@@ -105,6 +109,18 @@ export class KeyboardMouseDriver {
 
   public setOnActivity(cb: (() => void) | null): void {
     this.onActivityCallback = cb;
+  }
+
+  public setOnPointerLockChange(cb: ((locked: boolean) => void) | null): void {
+    this.onPointerLockChangeCallback = cb;
+  }
+
+  public setPointerLockTarget(target: HTMLElement | null): void {
+    this.pointerLockTarget = target;
+  }
+
+  private getLockElement(): HTMLElement | null {
+    return this.pointerLockTarget ?? this.target;
   }
 
   public notifyRealTouchTimestamp(nowMs: number): void {
@@ -143,22 +159,51 @@ export class KeyboardMouseDriver {
     return this.lmbHeld;
   }
 
-  public requestPointerLock(): void {
-    if (!this.pointerLockAllowed || !this.target) return;
+  public requestPointerLock(sourceEvent?: Event): void {
+    if (!this.pointerLockAllowed || this.debugDrawerOpen) return;
     if (typeof document === 'undefined') return;
-    if (this.isPointerLocked()) return;
-    const req = this.target.requestPointerLock as (() => Promise<void> | void) | undefined;
-    if (typeof req === 'function') {
+    const lockEl = this.getLockElement();
+    if (!lockEl || this.isPointerLocked()) return;
+
+    if (sourceEvent && (sourceEvent.type === 'pointerdown' || sourceEvent.type === 'mousedown')) {
+      this.consumedRelockEvent = sourceEvent;
+      this.lmbHeld = false;
+    }
+
+    const req = lockEl.requestPointerLock as
+      | ((options?: { unadjustedMovement?: boolean }) => Promise<void> | void)
+      | undefined;
+    if (typeof req !== 'function') return;
+
+    const invokeFallback = (): void => {
+      if (!this.pointerLockAllowed || this.debugDrawerOpen || this.isPointerLocked()) return;
       try {
-        const result = req.call(this.target);
-        if (result && typeof (result as Promise<void>).catch === 'function') {
-          (result as Promise<void>).catch(() => {
-            // Pointer lock may be rejected outside direct user gestures
+        const fallbackResult = req.call(lockEl);
+        if (fallbackResult && typeof (fallbackResult as Promise<void>).catch === 'function') {
+          (fallbackResult as Promise<void>).catch(() => {
+            // Pointer lock may be rejected outside direct user gestures or during Esc cooldown
           });
         }
       } catch {
         // Gracefully ignore in environments without pointer lock support
       }
+    };
+
+    try {
+      const result = req.call(lockEl, { unadjustedMovement: true });
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch((err: unknown) => {
+          const errName =
+            err && typeof err === 'object' && 'name' in err
+              ? String((err as { name?: unknown }).name)
+              : '';
+          if (errName === 'NotSupportedError' || errName === 'TypeError') {
+            invokeFallback();
+          }
+        });
+      }
+    } catch {
+      invokeFallback();
     }
   }
 
@@ -174,8 +219,13 @@ export class KeyboardMouseDriver {
   }
 
   public isPointerLocked(): boolean {
-    if (typeof document === 'undefined' || !this.target) return false;
-    return document.pointerLockElement === this.target;
+    if (typeof document === 'undefined') return false;
+    const lockEl = this.getLockElement();
+    if (!lockEl) return false;
+    return (
+      document.pointerLockElement === lockEl ||
+      (this.target !== null && document.pointerLockElement === this.target)
+    );
   }
 
   public attach(target: HTMLElement | null): void {
@@ -221,21 +271,24 @@ export class KeyboardMouseDriver {
     this.exitPointerLock();
     this.clearHeldState();
     this.target = null;
+    this.pointerLockTarget = null;
+    this.consumedRelockEvent = null;
   }
 
   /**
    * Modal open hook: call as soon as the game phase changes (GameApp does this right after the sim
    * step that opened the modal, before the next keydown can be dispatched). When a draft modal
-   * (Level-Up / chest / merchant / microwave) opens from a non-draft phase, this starts the
-   * DRAFT_INPUT_GRACE_MS window, quarantines every key still held from combat (so held `D` / `Space`
-   * and their auto-repeats are ignored until released) and flushes latched draft/nav edges.
-   * Idempotent; `poll()` calls it too. Returns true when a draft modal just opened.
+   * (Level-Up / chest / merchant / microwave) opens from a non-draft phase—or when `forceRearm`
+   * is true for a back-to-back Level-Up replacement—this starts the DRAFT_INPUT_GRACE_MS window,
+   * quarantines every key still held (so held `D` / `Space` and their auto-repeats are ignored
+   * until released) and flushes latched draft/nav edges.
+   * Idempotent when `forceRearm` is false; `poll()` calls it too. Returns true when grace armed.
    */
-  public notifyPhase(phase: GamePhase): boolean {
+  public notifyPhase(phase: GamePhase, forceRearm = false): boolean {
     const prevPhase = this.currentPhase;
     this.currentPhase = phase;
 
-    if (DRAFT_PHASES.has(phase) && !DRAFT_PHASES.has(prevPhase)) {
+    if (DRAFT_PHASES.has(phase) && (forceRearm || !DRAFT_PHASES.has(prevPhase))) {
       this.draftOpenedAtMs = this.nowMs();
       this.draftCarriedKeys.clear();
       for (const code of this.keysDown) this.draftCarriedKeys.add(code);
@@ -381,10 +434,14 @@ export class KeyboardMouseDriver {
   };
 
   private readonly handlePointerLockChange = (): void => {
-    if (!this.isPointerLocked()) {
-      this.lmbHeld = false;
-      this.rmbHeld = false;
-    }
+    this.lmbHeld = false;
+    this.rmbHeld = false;
+    this.lookDeltaX = 0;
+    this.lookDeltaY = 0;
+    this.lastClientX = null;
+    this.lastClientY = null;
+    this.consumedRelockEvent = null;
+    this.onPointerLockChangeCallback?.(this.isPointerLocked());
   };
 
   private readonly handleContextMenu = (ev: MouseEvent): void => {
@@ -403,7 +460,8 @@ export class KeyboardMouseDriver {
       return;
     }
     if (this.currentPhase === 'playing' && ev.button === 0 && this.pointerLockAllowed && !this.isPointerLocked()) {
-      this.requestPointerLock();
+      this.lmbHeld = false;
+      this.requestPointerLock(ev);
     }
   };
 
@@ -411,14 +469,33 @@ export class KeyboardMouseDriver {
     if (ev.pointerType !== 'mouse') return;
     if (this.isWithinTouchGuard()) return;
     if (this.debugDrawerOpen) return;
-    if (
-      ev.target instanceof Element &&
-      ev.target.closest('[data-kb-debug-drawer], [data-kb-menus], [data-kb-touch-overlay="true"]')
-    ) {
+    if (ev.target instanceof Element) {
+      if (ev.target.closest('[data-kb-debug-drawer], [data-kb-touch-overlay="true"]')) {
+        return;
+      }
+      if (ev.target.closest('[data-kb-menus]')) {
+        this.markActivity();
+        return;
+      }
+    }
+
+    if (ev === this.consumedRelockEvent) {
+      this.consumedRelockEvent = null;
+      this.lmbHeld = false;
+      this.markActivity();
       return;
     }
 
     this.markActivity();
+    if (this.currentPhase === 'playing' && this.pointerLockAllowed && !this.isPointerLocked()) {
+      if (ev.button === 0) {
+        // Re-lock immediately on frame 1 without sticking fireHeld
+        this.lmbHeld = false;
+        this.requestPointerLock(ev);
+        return;
+      }
+    }
+
     if (ev.button === 0) {
       this.lmbHeld = true;
     } else if (ev.button === 2) {
@@ -428,6 +505,7 @@ export class KeyboardMouseDriver {
 
   private readonly handlePointerUp = (ev: PointerEvent): void => {
     if (ev.pointerType !== 'mouse') return;
+    this.consumedRelockEvent = null;
     if (ev.button === 0) {
       this.lmbHeld = false;
     } else if (ev.button === 2) {
@@ -457,27 +535,24 @@ export class KeyboardMouseDriver {
 
     if (this.currentPhase !== 'playing' || this.debugDrawerOpen) return;
 
-    const lockedOrRmb = this.isPointerLocked() || this.rmbHeld;
-    if (!lockedOrRmb) {
-      if (
-        !this.pointerLockAllowed ||
-        (ev.target instanceof Element &&
-          ev.target.closest('[data-kb-debug-drawer], [data-kb-menus], [data-kb-minimap], [data-kb-touch-overlay="true"]'))
-      ) {
-        return;
-      }
+    const locked = this.isPointerLocked();
+    const rmbDrag = this.rmbHeld;
+    // Suppress unlocked cursor movement so off-screen / multi-monitor drift cannot spin the camera
+    // until OS Pointer Lock is actively engaged (or RMB-dragged).
+    if (!locked && !rmbDrag) {
+      return;
     }
 
     const rawDx =
       typeof ev.movementX === 'number' && ev.movementX !== 0
         ? ev.movementX
-        : !lockedOrRmb && hasClient && prevX !== null
+        : rmbDrag && hasClient && prevX !== null
           ? ev.clientX - prevX
           : 0;
     const rawDy =
       typeof ev.movementY === 'number' && ev.movementY !== 0
         ? ev.movementY
-        : !lockedOrRmb && hasClient && prevY !== null
+        : rmbDrag && hasClient && prevY !== null
           ? ev.clientY - prevY
           : 0;
 

@@ -1034,7 +1034,7 @@
   text-shadow: var(--kb-text-outline-sm);
 }
 
-/* Bottom-Center item strip */
+/* Bottom-Center item strip (non-interactive during gameplay — never block canvas clicks) */
 .kb-hud-items {
   position: fixed;
   left: 50%;
@@ -1045,7 +1045,7 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 5px;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .kb-item-chip {
@@ -1268,6 +1268,37 @@
   background: var(--kb-gold-bright);
 }
 
+/* Non-intrusive unlocked-mouse pointer lock prompt pill */
+.kb-pointer-lock-pill {
+  position: fixed;
+  top: calc(50% + 36px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 12px;
+  background: var(--kb-plate-strong);
+  border: 2px solid var(--kb-ink);
+  border-radius: 999px;
+  box-shadow: var(--kb-drop-sm), inset 0 0 0 1px var(--kb-gold-trim);
+  font-family: var(--kb-font-display);
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--kb-gold-bright);
+  text-shadow: var(--kb-text-outline-sm);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0.92;
+  z-index: 30;
+}
+
+.kb-pointer-lock-pill.is-active {
+  display: inline-flex;
+}
+
 /* Contextual interact prompt */
 .kb-interact-prompt {
   position: fixed;
@@ -1348,7 +1379,7 @@
     radial-gradient(ellipse at 50% 45%, rgba(26, 14, 30, 0.55), rgba(10, 5, 12, 0.82) 80%);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 /* Title: no card at all — emblem + menu column float over a soft left vignette */
@@ -1365,6 +1396,7 @@
 
 .kb-menus.is-visible {
   display: flex;
+  pointer-events: auto;
 }
 
 .kb-modal {

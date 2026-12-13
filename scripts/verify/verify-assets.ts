@@ -750,7 +750,8 @@ function runCheck2OracleParity(localAssetsDir: string | null): void {
       PLAYER_CAPSULE_HEIGHT,
       oracle?.engineAndPhysics.capsuleHeight.value ?? 3.0,
     );
-    checkEq('FOV_DEFAULT', FOV_DEFAULT, oracle?.engineAndPhysics.fovDefault.value ?? 110);
+    // Three.js vertical FOV default intentionally tuned to 80° (60°–120° slider)
+    checkEq('FOV_DEFAULT', FOV_DEFAULT, 80);
     checkEq(
       'CAMERA_3RD_OFFSET_Z',
       CAMERA_3RD_OFFSET_Z,

@@ -37,8 +37,8 @@ function resolveHostElement(target: unknown): HTMLElement | null {
 }
 
 export class InputManager implements IInputManager {
-  private readonly kbMouse = new KeyboardMouseDriver();
-  private readonly gamepad = new GamepadDriver();
+  private readonly kbMouse: KeyboardMouseDriver;
+  private readonly gamepad: GamepadDriver;
   private readonly touchOverlay = new TouchOverlay();
 
   private activeDevice: InputDeviceKind = 'keyboard_mouse';
@@ -46,12 +46,22 @@ export class InputManager implements IInputManager {
   private lookPitch = 0;
   private pendingUiActions: UiNavAction[] = [];
   private deviceListeners = new Set<(device: InputDeviceKind) => void>();
+  private pointerLockListeners = new Set<(locked: boolean) => void>();
 
-  public constructor() {
+  public constructor(nowMs?: () => number) {
+    this.kbMouse = new KeyboardMouseDriver(nowMs);
+    this.gamepad = new GamepadDriver(nowMs);
+
     this.kbMouse.setOnActivity(() => {
       this.touchOverlay.hideOnNonTouchInput();
       this.gamepad.captureRestingAnchor();
       this.setActiveDevice('keyboard_mouse');
+    });
+
+    this.kbMouse.setOnPointerLockChange((locked) => {
+      for (const listener of this.pointerLockListeners) {
+        listener(locked);
+      }
     });
 
     this.gamepad.setOnActivity(() => {
@@ -83,17 +93,25 @@ export class InputManager implements IInputManager {
   }
 
   /**
-   * Modal open hook (call right after any phase change). When a Level-Up / encounter draft modal
-   * opens, keyboard input enters its grace window and any UI nav actions queued from before the
-   * modal existed are dropped so they can never move focus or confirm a card on frame 1.
+   * Modal open hook (call right after any phase change; pass `forceRearm = true` when a
+   * back-to-back Level-Up immediately replaces the previous draft modal). Both keyboard/mouse
+   * and gamepad drivers enter their 350ms grace window + held-input quarantine, and any UI nav
+   * actions queued from before the modal existed are dropped.
    */
-  public notifyPhase(phase: GamePhase): void {
-    if (this.kbMouse.notifyPhase(phase)) {
+  public notifyPhase(phase: GamePhase, forceRearm = false): boolean {
+    const kbArmed = this.kbMouse.notifyPhase(phase, forceRearm);
+    const gpArmed = this.gamepad.notifyPhase(phase, forceRearm);
+    if (kbArmed || gpArmed) {
       this.pendingUiActions = [];
+      return true;
     }
+    return false;
   }
 
   public pollFrame(dtSec: number, phase: GamePhase): InputFrame {
+    // Sync phase & drop stale queued UI actions if a draft modal opened between frames
+    this.notifyPhase(phase);
+
     // Release pointer lock automatically whenever leaving active gameplay
     if (phase !== 'playing' && this.kbMouse.isPointerLocked()) {
       this.kbMouse.exitPointerLock();
@@ -235,12 +253,16 @@ export class InputManager implements IInputManager {
     this.touchOverlay.setLookSettings(sensitivity, invertY);
   }
 
+  public setPointerLockTarget(target: HTMLElement | null): void {
+    this.kbMouse.setPointerLockTarget(target);
+  }
+
   public setPointerLockAllowed(allowed: boolean): void {
     this.kbMouse.setPointerLockAllowed(allowed);
   }
 
-  public requestPointerLock(): void {
-    this.kbMouse.requestPointerLock();
+  public requestPointerLock(sourceEvent?: Event): void {
+    this.kbMouse.requestPointerLock(sourceEvent);
   }
 
   public exitPointerLock(): void {
@@ -249,6 +271,13 @@ export class InputManager implements IInputManager {
 
   public isPointerLocked(): boolean {
     return this.kbMouse.isPointerLocked();
+  }
+
+  public onPointerLockChange(listener: (locked: boolean) => void): () => void {
+    this.pointerLockListeners.add(listener);
+    return () => {
+      this.pointerLockListeners.delete(listener);
+    };
   }
 
   public setDebugDrawerOpen(open: boolean): void {

@@ -584,6 +584,7 @@ export class ThreeRenderer implements IRenderer {
   }
 
   public getAssetRegistry(): AssetRegistry { return this.assets; }
+  public getCanvas(): HTMLCanvasElement | null { return this.renderer?.domElement ?? null; }
   public toggleFullMap(): boolean { return this.minimap.toggleFullMap(); }
   public setFullMapOpen(open: boolean): void { this.minimap.setFullMapOpen(open); }
   public isFullMapOpen(): boolean { return this.minimap.isFullMapOpen(); }
@@ -719,12 +720,17 @@ export class ThreeRenderer implements IRenderer {
   public setSettings(settings: RenderSettings): void {
     const prevPixelScale = this.settings.pixelScale;
     const prevGrass = this.settings.grassQuality;
+    const prevFov = this.settings.fov;
 
     this.settings = {
       ...settings,
       fov: Math.max(FOV_MIN, Math.min(FOV_MAX, settings.fov)),
       gamepad: { ...settings.gamepad },
     };
+
+    if (prevFov !== this.settings.fov) {
+      this.currentFov = this.settings.fov;
+    }
 
     this.applyToonSettings();
     this.floatingText.setEnabled(this.settings.damageNumbersEnabled);
@@ -775,6 +781,7 @@ export class ThreeRenderer implements IRenderer {
     this.floatingText.clear();
     this.milkShake.trauma = 0;
     this.bossPullbackOffset = 0;
+    this.currentFov = this.settings.fov;
     this.currentCamDist = this.settings.cameraDistance || CAMERA_3RD_OFFSET_Z;
   }
 

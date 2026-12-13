@@ -536,12 +536,180 @@ describe('Sprint 2B Deliverables 5 & 6: Keybinds, F9 Click-Bleed Guard & HUD Wea
     expect(res.fireHeld).toBe(false);
     expect(driver.isLmbHeld()).toBe(false);
 
-    // Close F9 drawer -> frame-1 mouse move immediately yields live look delta!
+    // Close F9 drawer -> unlocked mousemove suppresses off-screen drift until re-locked;
+    // clicking viewport re-locks immediately on frame 1 without sticking fireHeld, then locked look works!
     driver.setDebugDrawerOpen(false);
+    emit('mousemove', { movementX: 20, movementY: -10, clientX: 520, clientY: 350, target: new FakeElement(false) });
+    res = driver.poll(0.02, 'playing');
+    expect(res.lookDeltaYaw).toBe(0);
+    expect(res.lookDeltaPitch).toBe(0);
+
+    // Clicking viewport re-locks on frame 1 without sticking fireHeld
+    emit('pointerdown', { type: 'pointerdown', pointerType: 'mouse', button: 0, target: new FakeElement(false) });
+    expect(pointerLockCount).toBe(1);
+    expect(lockedEl).toBe(fakeTarget);
+    res = driver.poll(0.02, 'playing');
+    expect(res.fireHeld).toBe(false);
+    expect(driver.isLmbHeld()).toBe(false);
+
+    // Frame-1 locked mouse move immediately yields live look delta!
     emit('mousemove', { movementX: 20, movementY: -10, clientX: 520, clientY: 350, target: new FakeElement(false) });
     res = driver.poll(0.02, 'playing');
     expect(res.lookDeltaYaw).not.toBe(0);
     expect(res.lookDeltaPitch).not.toBe(0);
+
+    driver.detach();
+  });
+
+  it('requests pointer lock with unadjustedMovement + safe fallback, catches Promise rejections, and re-arms back-to-back Level-Up grace', async () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const addListener = (type: string, fn: (ev: unknown) => void) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    };
+    const removeListener = (type: string, fn: (ev: unknown) => void) => {
+      listeners.get(type)?.delete(fn);
+    };
+    const emit = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn({ preventDefault: () => {}, ...ev });
+      }
+    };
+
+    let lockedEl: unknown = null;
+    const calls: Array<unknown> = [];
+    let mode: 'ok' | 'sync-throw' | 'async-not-supported' | 'async-security' = 'ok';
+
+    const fakeCanvas = {
+      requestPointerLock: (opts?: { unadjustedMovement?: boolean }) => {
+        calls.push(opts ?? null);
+        if (opts?.unadjustedMovement) {
+          if (mode === 'sync-throw') {
+            throw new TypeError('unadjustedMovement unsupported');
+          }
+          if (mode === 'async-not-supported') {
+            const err = new Error('not supported');
+            err.name = 'NotSupportedError';
+            return Promise.reject(err);
+          }
+          if (mode === 'async-security') {
+            const err = new Error('cooldown');
+            err.name = 'SecurityError';
+            return Promise.reject(err);
+          }
+        }
+        lockedEl = fakeCanvas;
+        return Promise.resolve();
+      },
+    } as unknown as HTMLElement;
+
+    const fakeHost = {
+      addEventListener: addListener,
+      removeEventListener: removeListener,
+    } as unknown as HTMLElement;
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { addEventListener: addListener, removeEventListener: removeListener },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        addEventListener: addListener,
+        removeEventListener: removeListener,
+        get pointerLockElement() {
+          return lockedEl;
+        },
+        exitPointerLock: () => {
+          lockedEl = null;
+        },
+      },
+    });
+
+    let clock = 1000;
+    const driver = new KeyboardMouseDriver(() => clock);
+    let lastLockCb: boolean | null = null;
+    driver.setOnPointerLockChange((locked) => {
+      lastLockCb = locked;
+    });
+    driver.attach(fakeHost);
+    driver.setPointerLockTarget(fakeCanvas);
+    driver.poll(0.02, 'playing');
+
+    // 1. Prefers { unadjustedMovement: true } on the canvas target
+    mode = 'ok';
+    driver.requestPointerLock();
+    expect(calls).toEqual([{ unadjustedMovement: true }]);
+    expect(driver.isPointerLocked()).toBe(true);
+
+    // pointerlockchange unlock clears held buttons and notifies listener
+    lockedEl = null;
+    emit('pointerlockchange', {});
+    expect(lastLockCb).toBe(false);
+    expect(driver.isLmbHeld()).toBe(false);
+
+    // 2. Synchronous throw on options falls back immediately to plain requestPointerLock()
+    calls.length = 0;
+    mode = 'sync-throw';
+    driver.requestPointerLock();
+    expect(calls).toEqual([{ unadjustedMovement: true }, null]);
+    expect(driver.isPointerLocked()).toBe(true);
+
+    // 3. Async NotSupportedError rejection falls back silently to plain requestPointerLock()
+    lockedEl = null;
+    calls.length = 0;
+    mode = 'async-not-supported';
+    driver.requestPointerLock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toEqual([{ unadjustedMovement: true }, null]);
+    expect(driver.isPointerLocked()).toBe(true);
+
+    // 4. Async SecurityError rejection is swallowed silently without a redundant retry
+    lockedEl = null;
+    calls.length = 0;
+    mode = 'async-security';
+    driver.requestPointerLock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toEqual([{ unadjustedMovement: true }]);
+    expect(driver.isPointerLocked()).toBe(false);
+
+    // 5. F9 drawer open prevents pointer lock requests completely
+    calls.length = 0;
+    mode = 'ok';
+    driver.setDebugDrawerOpen(true);
+    driver.requestPointerLock();
+    expect(calls).toEqual([]);
+    driver.setDebugDrawerOpen(false);
+
+    // 6. Back-to-back Level-Up grace re-arm on keyboard (forceRearm = true and playing -> level_up)
+    expect(driver.notifyPhase('level_up')).toBe(true);
+    clock += DRAFT_INPUT_GRACE_MS;
+    emit('keydown', { code: 'Space', repeat: false });
+    expect(driver.poll(0.02, 'level_up').uiActions).toEqual(['confirm']);
+
+    // Back-to-back Level-Up immediately replaces previous Level-Up while Space is still held
+    expect(driver.notifyPhase('level_up', true)).toBe(true);
+    clock += 50;
+    emit('keydown', { code: 'Space', repeat: true });
+    emit('keydown', { code: 'Digit1', repeat: false });
+    let res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual([]);
+    expect(res.draftChoiceIndex).toBeNull();
+    emit('keyup', { code: 'Digit1' });
+    emit('keyup', { code: 'Space' });
+
+    // Once the re-armed 350ms window finishes, fresh input works cleanly
+    clock += DRAFT_INPUT_GRACE_MS;
+    emit('keydown', { code: 'Space', repeat: false });
+    res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual(['confirm']);
+    emit('keyup', { code: 'Space' });
 
     driver.detach();
   });

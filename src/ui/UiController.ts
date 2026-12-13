@@ -34,6 +34,7 @@ export interface UiUpdateParams {
   boomboxTracks?: readonly BoomboxTrackOption[];
   perf?: Readonly<DebugPerfMetrics>;
   fireHeld?: boolean;
+  showPointerLockPrompt?: boolean;
   maxWeaponSlots?: number;
   maxTomeSlots?: number;
 }
@@ -135,6 +136,7 @@ export class UiController {
         gamepadProfile: params.gamepadProfile,
         perf: params.perf,
         fireHeld: params.fireHeld,
+        showPointerLockPrompt: params.showPointerLockPrompt,
         maxWeaponSlots: params.maxWeaponSlots,
         maxTomeSlots: params.maxTomeSlots,
       });
@@ -170,7 +172,12 @@ export class UiController {
     if (!this.menus.isMenuPhase(this.currentPhase)) return;
 
     for (const action of actions) {
+      const wasDraft = DRAFT_PHASES.has(this.currentPhase);
       this.dispatchNavAction(action);
+      // Never drain trailing queued actions from the same frame into a back-to-back draft modal
+      if (wasDraft && (action === 'confirm' || action === 'skip')) {
+        break;
+      }
     }
   }
 
@@ -192,6 +199,10 @@ export class UiController {
 
   public setDebugDrawerOpen(open: boolean): void {
     this.hud.setCrosshairSuppressed(open);
+  }
+
+  public setPointerLockPromptVisible(visible: boolean): void {
+    this.hud.setPointerLockPromptVisible(visible);
   }
 
   public dispose(): void {

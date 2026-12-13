@@ -7,7 +7,7 @@
 - **Deterministic 50 Hz Simulation**: Fixed-timestep physics (`dt = 0.02s`) decoupled from rendering, supporting smooth 30/60/120/uncapped interpolation plus a **Classic 50Hz Snap** display mode.
 - **Kinetic Movement**: Quake-style air strafing, downhill crouch-sliding (up to 2.4x boost), bunny-hopping, coyote time, jump buffering, wall-climbing, spline rail grinding, and jump pads.
 - **Deep Roguelike Arsenal**: 21 playable characters, 30 auto-firing & skill weapons, 26 stat tomes, 87 trigger-hook items, 52 enemy archetypes, 3 multi-tier realms (Forest, Desert, Graveyard + Crypt) plus the Final Boss arena with 11 pylons, 12 world interactables, 8 meta-shop upgrades, challenges, cosmetics, and quests.
-- **Stylized Visuals & Retro Pixel-Gothic HUD**: Gooch/cel-shaded toon rendering with inverted-hull black ink outlines, crisp pixel-palette atlases, and first/third-person camera toggle (`FOV 70°–120°`, default `110°`).
+- **Stylized Visuals & Retro Pixel-Gothic HUD**: Gooch/cel-shaded toon rendering with inverted-hull black ink outlines, crisp pixel-palette atlases, and first/third-person camera toggle (`FOV 60°–120°`, default `80°`).
 - **Zero-Dependency Runtime**: Plays 100% standalone using built-in procedural meshes, textures, and synthesized Web Audio, with optional support for local user-provided Custom Asset Packs.
 
 ## Controls

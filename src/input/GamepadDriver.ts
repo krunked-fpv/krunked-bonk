@@ -6,6 +6,7 @@ import {
   type GamePhase,
   type UiNavAction,
 } from '../contracts';
+import { DRAFT_INPUT_GRACE_MS } from './KeyboardMouseDriver';
 
 export interface GamepadNeutralOffset {
   lx: number;
@@ -215,7 +216,20 @@ export class GamepadDriver {
   private navHoldTimer = 0;
   private navRepeatTimer = 0;
 
+  private currentPhase: GamePhase = 'boot';
+  /** Timestamp when the current draft modal opened (-Infinity when no draft is open) */
+  private draftOpenedAtMs = -Infinity;
+  /** Button indices held when the draft opened (or pressed during grace); quarantined until released */
+  private readonly draftCarriedButtons = new Set<number>();
+  /** True when the left stick was deflected past nav threshold on draft open; quarantined until recentered */
+  private draftCarriedStickNav = false;
+
   private onActivityCallback: (() => void) | null = null;
+  private readonly nowMs: () => number;
+
+  constructor(nowMs: () => number = () => performance.now()) {
+    this.nowMs = nowMs;
+  }
 
   public setOnActivity(cb: (() => void) | null): void {
     this.onActivityCallback = cb;
@@ -240,6 +254,68 @@ export class GamepadDriver {
     }
     this.prevButtons = [];
     this.navHoldDir = null;
+    this.draftCarriedButtons.clear();
+    this.draftCarriedStickNav = false;
+    this.consumeSimEdges();
+  }
+
+  /**
+   * Modal open hook: call immediately on any game phase transition (and with `forceRearm = true`
+   * when a back-to-back Level-Up replaces the previous draft modal). Starts the 350ms
+   * DRAFT_INPUT_GRACE_MS window, quarantines any held buttons and deflected left stick until
+   * physically released/recentered, and clears latched draft edges.
+   */
+  public notifyPhase(phase: GamePhase, forceRearm = false): boolean {
+    const prevPhase = this.currentPhase;
+    this.currentPhase = phase;
+
+    if (DRAFT_PHASES.has(phase) && (forceRearm || !DRAFT_PHASES.has(prevPhase))) {
+      this.armDraftGrace();
+      return true;
+    }
+    if (!DRAFT_PHASES.has(phase)) {
+      this.draftOpenedAtMs = -Infinity;
+      this.draftCarriedButtons.clear();
+      this.draftCarriedStickNav = false;
+    }
+    return false;
+  }
+
+  private armDraftGrace(): void {
+    this.draftOpenedAtMs = this.nowMs();
+    this.draftCarriedButtons.clear();
+    this.draftCarriedStickNav = false;
+
+    for (let i = 0; i < this.prevButtons.length; i++) {
+      if (this.prevButtons[i]) {
+        this.draftCarriedButtons.add(i);
+      }
+    }
+
+    const gp = this.getActiveGamepad();
+    if (gp) {
+      const btnCount = Math.max(16, gp.buttons.length);
+      for (let i = 0; i < btnCount; i++) {
+        const threshold = i === BTN_LT || i === BTN_RT ? TRIGGER_THRESHOLD : 0.5;
+        if (isButtonDown(gp, i, threshold)) {
+          this.draftCarriedButtons.add(i);
+        }
+      }
+      const axisLx = gp.axes[0] ?? 0;
+      const axisLy = gp.axes[1] ?? 0;
+      const [lx, ly] = applyRadialDeadzone(
+        axisLx - this.neutralOffset.lx,
+        axisLy - this.neutralOffset.ly,
+        this.calibration.deadzone,
+      );
+      if (Math.abs(lx) > STICK_NAV_THRESHOLD || Math.abs(ly) > STICK_NAV_THRESHOLD) {
+        this.draftCarriedStickNav = true;
+      }
+    }
+
+    this.navHoldDir = null;
+    this.navHoldTimer = 0;
+    this.navRepeatTimer = 0;
     this.consumeSimEdges();
   }
 
@@ -380,6 +456,8 @@ export class GamepadDriver {
   }
 
   public poll(dtSec: number, phase: GamePhase, clearSimEdges = true): GamepadPollResult {
+    this.notifyPhase(phase);
+
     const empty: GamepadPollResult = {
       moveX: 0,
       moveZ: 0,
@@ -405,6 +483,8 @@ export class GamepadDriver {
     if (!gp) {
       this.prevButtons = [];
       this.navHoldDir = null;
+      this.draftCarriedButtons.clear();
+      this.draftCarriedStickNav = false;
       this.consumeSimEdges();
       return empty;
     }
@@ -530,7 +610,8 @@ export class GamepadDriver {
     this.latchedJumpPressed = false;
     this.latchedInteractPressed = false;
     this.latchedPausePressed = false;
-    if (!DRAFT_PHASES.has(phase)) {
+    const isDraftPhase = DRAFT_PHASES.has(phase);
+    if (!isDraftPhase) {
       this.latchedRerollPressed = false;
       this.latchedBanishPressed = false;
       this.latchedSkipPressed = false;
@@ -539,11 +620,68 @@ export class GamepadDriver {
     // Non-playing phases: repeat-gated D-pad & left-stick navigation
     // Only navigate via left stick when calibrated and deflected past resting baseline
     const stickNavAllowed = this.autoCalibrated && deltaL > claimDeadzone;
+
+    if (isDraftPhase) {
+      // Release carried buttons once physically released; release carried stick once recentered
+      for (const btnIdx of Array.from(this.draftCarriedButtons)) {
+        if (!currButtons[btnIdx]) {
+          this.draftCarriedButtons.delete(btnIdx);
+        }
+      }
+      if (
+        this.draftCarriedStickNav &&
+        Math.abs(lx) <= STICK_NAV_THRESHOLD &&
+        Math.abs(ly) <= STICK_NAV_THRESHOLD
+      ) {
+        this.draftCarriedStickNav = false;
+      }
+
+      // Draft modal-open 350ms grace: ignore all confirm/nav/draft inputs and quarantine any
+      // button or stick deflection held during the grace window until released/recentered.
+      if (this.nowMs() - this.draftOpenedAtMs < DRAFT_INPUT_GRACE_MS) {
+        for (let i = 0; i < currButtons.length; i++) {
+          if (currButtons[i]) {
+            this.draftCarriedButtons.add(i);
+          }
+        }
+        if (stickNavAllowed && (Math.abs(lx) > STICK_NAV_THRESHOLD || Math.abs(ly) > STICK_NAV_THRESHOLD)) {
+          this.draftCarriedStickNav = true;
+        }
+        this.navHoldDir = null;
+        this.navHoldTimer = 0;
+        this.navRepeatTimer = 0;
+        this.latchedRerollPressed = false;
+        this.latchedBanishPressed = false;
+        this.latchedSkipPressed = false;
+        return {
+          ...empty,
+          hasActivity,
+        };
+      }
+    }
+
+    const canUseButton = (idx: number): boolean => !isDraftPhase || !this.draftCarriedButtons.has(idx);
+    const canUseStickNav = stickNavAllowed && (!isDraftPhase || !this.draftCarriedStickNav);
+
     let dir: NavDir | null = null;
-    if (currButtons[BTN_DPAD_UP] || (stickNavAllowed && ly < -STICK_NAV_THRESHOLD)) dir = 'up';
-    else if (currButtons[BTN_DPAD_DOWN] || (stickNavAllowed && ly > STICK_NAV_THRESHOLD)) dir = 'down';
-    else if (currButtons[BTN_DPAD_LEFT] || (stickNavAllowed && lx < -STICK_NAV_THRESHOLD)) dir = 'left';
-    else if (currButtons[BTN_DPAD_RIGHT] || (stickNavAllowed && lx > STICK_NAV_THRESHOLD)) dir = 'right';
+    if ((currButtons[BTN_DPAD_UP] && canUseButton(BTN_DPAD_UP)) || (canUseStickNav && ly < -STICK_NAV_THRESHOLD)) {
+      dir = 'up';
+    } else if (
+      (currButtons[BTN_DPAD_DOWN] && canUseButton(BTN_DPAD_DOWN)) ||
+      (canUseStickNav && ly > STICK_NAV_THRESHOLD)
+    ) {
+      dir = 'down';
+    } else if (
+      (currButtons[BTN_DPAD_LEFT] && canUseButton(BTN_DPAD_LEFT)) ||
+      (canUseStickNav && lx < -STICK_NAV_THRESHOLD)
+    ) {
+      dir = 'left';
+    } else if (
+      (currButtons[BTN_DPAD_RIGHT] && canUseButton(BTN_DPAD_RIGHT)) ||
+      (canUseStickNav && lx > STICK_NAV_THRESHOLD)
+    ) {
+      dir = 'right';
+    }
 
     if (dir !== null) {
       if (dir !== this.navHoldDir) {
@@ -551,7 +689,9 @@ export class GamepadDriver {
         this.navHoldTimer = 0;
         this.navRepeatTimer = 0;
         uiActions.push(dir);
-      } else {
+      } else if (!isDraftPhase) {
+        // Outside draft modals, held D-pad/stick repeats smoothly for grids & sliders;
+        // inside draft modals, one physical flick/press = one step so focus cannot sweep cards.
         this.navHoldTimer += dt;
         if (this.navHoldTimer >= NAV_INITIAL_DELAY_SEC) {
           this.navRepeatTimer += dt;
@@ -571,23 +711,23 @@ export class GamepadDriver {
     const confirmIdx = swapConfirmCancel ? BTN_EAST : BTN_SOUTH;
     const cancelIdx = swapConfirmCancel ? BTN_SOUTH : BTN_EAST;
 
-    if (pressedButtons[confirmIdx]) uiActions.push('confirm');
-    if (pressedButtons[cancelIdx]) uiActions.push('cancel');
-    if (pressedButtons[BTN_LB]) uiActions.push('tab_prev');
-    if (pressedButtons[BTN_RB]) uiActions.push('tab_next');
-    if (pressedButtons[BTN_START]) uiActions.push('pause');
+    if (pressedButtons[confirmIdx] && canUseButton(confirmIdx)) uiActions.push('confirm');
+    if (pressedButtons[cancelIdx] && canUseButton(cancelIdx)) uiActions.push('cancel');
+    if (pressedButtons[BTN_LB] && canUseButton(BTN_LB)) uiActions.push('tab_prev');
+    if (pressedButtons[BTN_RB] && canUseButton(BTN_RB)) uiActions.push('tab_next');
+    if (pressedButtons[BTN_START] && canUseButton(BTN_START)) uiActions.push('pause');
 
-    if (pressedButtons[BTN_WEST]) {
+    if (pressedButtons[BTN_WEST] && canUseButton(BTN_WEST)) {
       uiActions.push('reroll');
-      if (DRAFT_PHASES.has(phase)) this.latchedRerollPressed = true;
+      if (isDraftPhase) this.latchedRerollPressed = true;
     }
-    if (pressedButtons[BTN_NORTH]) {
+    if (pressedButtons[BTN_NORTH] && canUseButton(BTN_NORTH)) {
       uiActions.push('banish');
-      if (DRAFT_PHASES.has(phase)) this.latchedBanishPressed = true;
+      if (isDraftPhase) this.latchedBanishPressed = true;
     }
-    if (pressedButtons[BTN_BACK]) {
+    if (pressedButtons[BTN_BACK] && canUseButton(BTN_BACK)) {
       uiActions.push('skip');
-      if (DRAFT_PHASES.has(phase)) this.latchedSkipPressed = true;
+      if (isDraftPhase) this.latchedSkipPressed = true;
     }
 
     const result: GamepadPollResult = {
@@ -705,6 +845,8 @@ export class GamepadDriver {
     this.autoCalibSamples = [];
     this.autoCalibrated = false;
     this.prevButtons = [];
+    this.draftCarriedButtons.clear();
+    this.draftCarriedStickNav = false;
     this.consumeSimEdges();
   }
 
@@ -724,6 +866,8 @@ export class GamepadDriver {
       this.activeId = '';
       this.prevButtons = [];
       this.navHoldDir = null;
+      this.draftCarriedButtons.clear();
+      this.draftCarriedStickNav = false;
       this.consumeSimEdges();
       this.refreshConnectedPad();
     }

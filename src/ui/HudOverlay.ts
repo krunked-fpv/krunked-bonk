@@ -30,6 +30,7 @@ export interface HudUpdateContext {
   gamepadProfile: GamepadProfile;
   perf?: Readonly<DebugPerfMetrics>;
   fireHeld?: boolean;
+  showPointerLockPrompt?: boolean;
   maxWeaponSlots?: number;
   maxTomeSlots?: number;
 }
@@ -383,6 +384,7 @@ export class HudOverlay {
   private pillWall: HTMLSpanElement | null = null;
 
   private crosshair: HTMLDivElement | null = null;
+  private pointerLockPill: HTMLDivElement | null = null;
   private interactBox: HTMLDivElement | null = null;
   private interactGlyph: HTMLSpanElement | null = null;
   private interactName: HTMLSpanElement | null = null;
@@ -404,6 +406,15 @@ export class HudOverlay {
     if (this.crosshair) {
       this.crosshair.style.display = this.crosshairSuppressed ? 'none' : '';
     }
+    if (this.crosshairSuppressed && this.pointerLockPill) {
+      this.pointerLockPill.classList.remove('is-active');
+    }
+  }
+
+  public setPointerLockPromptVisible(visible: boolean): void {
+    if (!this.pointerLockPill) return;
+    const show = Boolean(visible) && !this.crosshairSuppressed;
+    this.pointerLockPill.classList.toggle('is-active', show);
   }
 
   public mount(host: HTMLElement): void {
@@ -624,6 +635,14 @@ export class HudOverlay {
     rightArm.className = 'kb-crosshair-arm kb-crosshair-arm--right';
     crosshair.append(dot, topArm, botArm, leftArm, rightArm);
 
+    // Non-intrusive unlocked-mouse prompt pill (strictly click-through: pointer-events: none)
+    const pointerLockPill = document.createElement('div');
+    pointerLockPill.className = 'kb-pointer-lock-pill';
+    pointerLockPill.setAttribute('data-kb-pointer-lock-pill', 'true');
+    pointerLockPill.setAttribute('role', 'status');
+    pointerLockPill.setAttribute('aria-live', 'polite');
+    pointerLockPill.textContent = 'CLICK GAME TO LOCK MOUSE';
+
     // Contextual Interact Prompt
     const interactBox = document.createElement('div');
     interactBox.className = 'kb-interact-prompt';
@@ -649,6 +668,7 @@ export class HudOverlay {
       itemStrip,
       kinetic,
       crosshair,
+      pointerLockPill,
       interactBox,
     );
     host.appendChild(root);
@@ -696,6 +716,7 @@ export class HudOverlay {
     this.pillGrind = pillGrind;
     this.pillWall = pillWall;
     this.crosshair = crosshair;
+    this.pointerLockPill = pointerLockPill;
     this.interactBox = interactBox;
     this.interactGlyph = interactGlyph;
     this.interactName = interactName;
@@ -871,6 +892,9 @@ export class HudOverlay {
       this.crosshair.style.setProperty('--kb-reticle-gap', `${gap}px`);
     }
 
+    // 10b. Unlocked-mouse pointer lock prompt pill
+    this.setPointerLockPromptVisible(Boolean(ctx.showPointerLockPrompt));
+
     // 11. Contextual Interact Prompt
     this.activeInteractLabel = this.updateInteractPrompt(
       state,
@@ -884,6 +908,7 @@ export class HudOverlay {
   public dispose(): void {
     this.root?.remove();
     this.root = null;
+    this.pointerLockPill = null;
     this.lastWeaponSig = '';
     this.lastTomeSig = '';
     this.lastItemSig = '';

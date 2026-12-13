@@ -13,6 +13,7 @@ import {
   CAMERA_1ST_EYE_HEIGHT,
   CAMERA_3RD_OFFSET_Y,
   CAMERA_3RD_OFFSET_Z,
+  FOV_DEFAULT,
   FOV_MAX,
   FOV_MIN,
   PLAYER_CAPSULE_HEIGHT,
@@ -481,7 +482,8 @@ export function computeCameraRig(
     : darknessActive
       ? DARKNESS_FOV_DELTA_DEG
       : 0;
-  const baseFov = clamp(settings.fov + visibilityFovDelta, FOV_MIN, FOV_MAX);
+  const safeFov = Number.isFinite(settings.fov) ? settings.fov : FOV_DEFAULT;
+  const baseFov = clamp(safeFov + visibilityFovDelta, FOV_MIN, FOV_MAX);
   const speedNorm = clamp((horizSpeed - SPEED_FOV_START) / (SPEED_FOV_FULL - SPEED_FOV_START), 0, 1);
   const kineticBonus =
     currPlayer.movementState === 'Sliding' || currPlayer.movementState === 'Grinding' ? 1.5 : 0;
