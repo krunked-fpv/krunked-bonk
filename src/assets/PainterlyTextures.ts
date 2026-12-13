@@ -110,6 +110,46 @@ function rampHex(palette: readonly number[], t: number): number {
   return palette[idx]!;
 }
 
+/**
+ * Tileable jittered Voronoi on a `cells` x `cells` torus. Writes [nearest dist, edge gap (d2 - d1), cell hash]
+ * into `out` (normalized to cell size) — used for crisp cobble/slab/pebble layouts with seamless wrap.
+ */
+function tileVoronoi(u: number, v: number, cells: number, seed: number, out: Float64Array): void {
+  const x = u * cells;
+  const y = v * cells;
+  const cx = Math.floor(x);
+  const cy = Math.floor(y);
+  let d1 = 9;
+  let d2 = 9;
+  let id = 0;
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const gx = cx + ox;
+      const gy = cy + oy;
+      const wx = ((gx % cells) + cells) % cells;
+      const wy = ((gy % cells) + cells) % cells;
+      const px = gx + 0.15 + hash2(wx, wy, seed) * 0.7;
+      const py = gy + 0.15 + hash2(wx, wy, seed + 7) * 0.7;
+      const d = Math.hypot(px - x, py - y);
+      if (d < d1) {
+        d2 = d1;
+        d1 = d;
+        id = hash2(wx, wy, seed + 13);
+      } else if (d < d2) {
+        d2 = d;
+      }
+    }
+  }
+  out[0] = d1;
+  out[1] = d2 - d1;
+  out[2] = id;
+}
+
+const _vor = new Float64Array(3);
+
+/** Full-resolution terrain texel size (no 2x downsample — crisp, intentional pixel clusters). */
+const TERRAIN_TEX = 128;
+
 function makeDataTexture(
   width: number,
   height: number,
@@ -142,85 +182,102 @@ function makeDataTexture(
 
 export function buildAllPainterlyTextures(): Record<PainterlyTextureId, THREE.DataTexture> {
   return {
-    // 64x64 Crunchy Valheim-style earthy olive-moss grass turf (visible painterly pixel tiles!)
-    terrain_grass: makeDataTexture(64, 64, (x, y, u, v) => {
-      // Sample on coarse 2px texel grid for unmistakable chunky PS1/Valheim ground pixels
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
-      const macro = tileFbm(qu, qv, 4, 11);
-      const patch = tileNoise(qu, qv, 8, 23);
-      const tuft = hash2(px, py, 37);
-      const val = macro * 0.56 + patch * 0.28 + tuft * 0.16;
+    // 128x128 full-res multi-tone turf: quantized clump tones + crisp leaning blade strokes (root shade -> sunlit tip)
+    terrain_grass: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (x, y, u, v) => {
+      const macro = tileFbm(u, v, 4, 11);
+      const patch = tileNoise(u, v, 8, 23);
+      // Neutralized luminance-rich moss ramp so biome vertex colors drive Forest T1/T2/T3 hue cleanly
+      const turfRamp = [0x8a9c78, 0x9db08a, 0xb1c497, 0xc3d3a2];
+      let col = rampHex(turfRamp, quantize(macro * 0.62 + patch * 0.38, 4));
+      // Two staggered 8px cell grids, each live cell holds one curved leaning blade (wraps seamlessly at 128)
+      for (let layer = 0; layer < 2; layer++) {
+        const gx = (x + layer * 4) & 127;
+        const gy = (y + layer * 4) & 127;
+        const cx = gx >> 3;
+        const cy = gy >> 3;
+        const lx = gx & 7;
+        const ly = gy & 7;
+        if (hash2(cx, cy, 41 + layer * 17) < 0.2) continue;
+        const bx = 1 + Math.floor(hash2(cx, cy, 43 + layer) * 5);
+        const len = 3 + Math.floor(hash2(cx, cy, 47 + layer) * 4);
+        const lean = hash2(cx, cy, 53 + layer) < 0.5 ? -1 : 1;
+        if (ly >= len) continue;
+        const bxAt = bx + Math.round((lean * ly * ly) / (len * 2));
+        const t = ly / Math.max(1, len - 1);
+        if (lx === bxAt) {
+          col =
+            t > 0.7
+              ? lerpHex(col, 0xe9f2b6, 0.5)
+              : t < 0.25
+                ? lerpHex(col, 0x55684a, 0.5)
+                : lerpHex(col, 0xd2e0a6, 0.32);
+        } else if (lx === bxAt + 1 && ly < len - 1) {
+          col = lerpHex(col, 0x6f8360, 0.28);
+        }
+      }
+      // Sparse clover/blossom specks on lighter clumps
+      if (hash2(x >> 1, y >> 1, 61) > 0.987 && macro > 0.5) col = lerpHex(col, 0xf3f0c4, 0.55);
+      return col;
+    }),
 
-      // Neutralized luminance-rich earthy moss ramp so biome vertex colors drive Forest T1/T2/T3 cleanly!
-      const grassRamp = [0x8c9e7a, 0xa2b58b, 0xb8cc9a, 0xcedda8, 0xe0eba8];
-      let col = rampHex(grassRamp, (val - 0.16) / 0.72);
-      // Occasional subtle dark grass blade shadow pixel or warm earth fleck
-      if (tuft < 0.08 && patch < 0.45) {
-        col = lerpHex(col, 0x6a785c, 0.55);
-      } else if (tuft > 0.94 && macro > 0.56) {
-        col = lerpHex(col, 0xeef2b8, 0.45);
+    // 128x128 mossy slate strata: warped ledges split into blocks, lit ledge lips, undercut shadow, moss on tops
+    terrain_cliff: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (_x, _y, u, v) => {
+      const warp = (tileFbm(u, v, 3, 41) - 0.5) * 0.1;
+      const strata = (v + warp + Math.sin(u * Math.PI * 4) * 0.012) * 7;
+      const row = Math.floor(strata);
+      const rowFrac = strata - row;
+      const rowW = ((row % 7) + 7) % 7;
+      const blocks = 3 + Math.floor(hash2(rowW, 0, 53) * 3);
+      const bu = u * blocks + hash2(rowW, 1, 53);
+      const bIdx = Math.floor(bu);
+      const bFrac = bu - bIdx;
+      const blockTone = hash2(((bIdx % blocks) + blocks) % blocks, rowW, 59);
+      const grain = tileNoise(u, v, 16, 67);
+      if (rowFrac < 0.075 || (bFrac < 0.03 && rowFrac < 0.9)) return 0x2a3036;
+      const stoneRamp = [0x5e676e, 0x737d85, 0x89939b, 0x9fa9b0, 0xb6bec5];
+      let col = rampHex(stoneRamp, quantize(blockTone * 0.55 + grain * 0.45, 5));
+      if (rowFrac > 0.86) col = lerpHex(col, 0xd2dae0, 0.32);
+      else if (rowFrac < 0.16) col = lerpHex(col, 0x3c444b, 0.35);
+      const mossN = tileNoise(u, v, 12, 79);
+      if (mossN > 0.5 && rowFrac > 0.74 - mossN * 0.3) {
+        col = rampHex([0x3b6431, 0x4d7c3a, 0x659848], quantize(grain * 0.7 + mossN * 0.3, 3));
       }
       return col;
     }),
 
-    // 64x64 Weathered mossy grey slate/stone cliff strata with chunky PS1 pixel bevels
-    terrain_cliff: makeDataTexture(64, 64, (x, y, u, v) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
-      const warp = (tileNoise(qu, qv, 4, 41) - 0.5) * 0.12;
-      const row = Math.floor((qv + warp) * 6);
-      const rowFrac = ((qv + warp) * 6) % 1;
-      const off = (row & 1) * 0.5;
-      const colFrac = ((qu * 4 + off) % 1 + 1) % 1;
-      const blockTone = hash2(Math.floor(qu * 4 + off), row, 53);
-      const grain = tileNoise(qu, qv, 8, 67);
-
-      if (rowFrac < 0.12 || colFrac < 0.09) {
-        return grain > 0.65 ? 0x3b5c34 : 0x262c33;
-      }
-      const stoneRamp = [0x596269, 0x707a82, 0x8a949c, 0xa3adb5, 0xbcc4cc];
-      let col = rampHex(stoneRamp, blockTone * 0.52 + grain * 0.48);
-      if (rowFrac < 0.24) col = lerpHex(col, 0xd4dce3, 0.35);
-      // Hanging moss cap along top edge of cliff strata
-      if (qv > 0.78 && tileNoise(qu, qv, 6, 79) > 0.44) {
-        col = lerpHex(0x3a6b31, 0x629642, quantize(grain, 3));
-      }
+    // 128x128 wind-combed sand: tileable warped ripple crests/troughs, 5-tone dune values, sparse grains & glints
+    terrain_desert: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (x, y, u, v) => {
+      const warp = tileFbm(u, v, 3, 83);
+      const ripple = Math.sin((v * 6 + u * 2 + warp * 1.6) * Math.PI * 2) * 0.5 + 0.5;
+      const macro = tileFbm(u, v, 4, 89);
+      let col = rampHex(
+        [0xc8b490, 0xd6c3a0, 0xe3d2b2, 0xeee0c4, 0xf7ecd5],
+        quantize(macro * 0.6 + ripple * 0.4, 5),
+      );
+      if (ripple > 0.88) col = lerpHex(col, 0xfff6e2, 0.42);
+      else if (ripple < 0.1) col = lerpHex(col, 0xae9874, 0.38);
+      const grain = hash2(x, y, 97);
+      if (grain > 0.978) col = lerpHex(col, 0x9c8462, 0.45);
+      else if (grain < 0.01) col = lerpHex(col, 0xffffff, 0.5);
       return col;
     }),
 
-    // 64x64 Soft sun-baked golden-ochre desert sand with gentle wind-carved dune tones (zero noisy clutter!)
-    terrain_desert: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
-      const warp = tileFbm(qu, qv, 3, 83) * 0.22;
-      const ripple = Math.sin((qv * 4 + qu * 1.5 + warp * 4) * Math.PI * 2) * 0.5 + 0.5;
-      const macro = tileFbm(qu, qv, 4, 89);
-      const val = quantize(ripple * 0.44 + macro * 0.56, 6);
-      // Soft high-luminance sand tones (tinted by Desert T1/T2/T3 vertex palette!)
-      return lerpHex(0xc4b08e, 0xf7ecd2, val);
-    }),
-
-    // 64x64 Weathered carved desert sandstone rock & adobe ruin blocks (warm layered pixel stone!)
-    desert_sandstone: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
-      const warp = (tileNoise(qu, qv, 4, 101) - 0.5) * 0.1;
-      const strata = Math.sin((qv * 5 + warp * 4) * Math.PI * 2) * 0.5 + 0.5;
-      const grain = tileFbm(qu, qv, 6, 107);
-      const block = hash2(px >> 2, py >> 1, 109);
-      const t = quantize(strata * 0.48 + grain * 0.36 + block * 0.16, 5);
-      // Warm sandstone ramp from shaded umber-ochre to sunlit cream-sand
-      const sandStoneRamp = [0x826040, 0xa37b52, 0xc4986a, 0xdcb484, 0xedd0a4];
-      return rampHex(sandStoneRamp, t);
+    // 128x128 layered sandstone: 9 warped strata, eroded seams, lit ledges, weathering pits & vertical fractures
+    desert_sandstone: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (_x, _y, u, v) => {
+      const warp = (tileFbm(u, v, 3, 101) - 0.5) * 0.08;
+      const s = (v + warp) * 9;
+      const layer = Math.floor(s);
+      const lf = s - layer;
+      const lw = ((layer % 9) + 9) % 9;
+      const grain = tileNoise(u, v, 16, 107);
+      const sandRamp = [0x8a6644, 0xa57d55, 0xc19668, 0xd8b081, 0xeacb9c];
+      let col = rampHex(sandRamp, quantize(hash2(lw, 0, 103) * 0.55 + grain * 0.45, 5));
+      if (lf < 0.1) col = lerpHex(col, 0x6a4a30, 0.55);
+      else if (lf > 0.88) col = lerpHex(col, 0xf6dfb4, 0.35);
+      if (tileNoise(u, v, 32, 109) > 0.8) col = lerpHex(col, 0x7a5a3c, 0.4);
+      const fr = Math.abs((((u * 4 + hash2(lw, 1, 111)) % 1) + 1) % 1 - 0.5);
+      if (fr < 0.012 && hash2(lw, 2, 113) > 0.4) col = lerpHex(col, 0x5c3f28, 0.6);
+      return col;
     }),
 
     // 64x64 Ribbed saguaro cactus skin with chunky vertical pixel flutes & subtle pale spines
@@ -234,32 +291,31 @@ export function buildAllPainterlyTextures(): Record<PainterlyTextureId, THREE.Da
       return lerpHex(0x3e6b2e, 0x649144, quantize(flute * 0.65 + n * 0.35, 4));
     }),
 
-    // 64x64 Atmospheric moody graveyard turf & weathered slate cobbles
-    terrain_graveyard: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
-      const macro = tileFbm(qu, qv, 4, 127);
-      const speck = hash2(px, py, 131);
-      const val = quantize(macro * 0.72 + speck * 0.28, 5);
-      return lerpHex(0x7c7d99, 0xc4c6de, val);
+    // 128x128 grave-earth: cool soil clumps, teal-grey moss, outlined pebbles strewn between the plots
+    terrain_graveyard: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (_x, _y, u, v) => {
+      const macro = tileFbm(u, v, 4, 127);
+      const clump = tileNoise(u, v, 12, 129);
+      let col = rampHex([0x6f6f8a, 0x7e7f9a, 0x8e90ab, 0x9fa1bb], quantize(macro * 0.7 + clump * 0.3, 4));
+      if (clump > 0.72) col = lerpHex(col, 0x7d9a94, 0.38);
+      tileVoronoi(u, v, 14, 131, _vor);
+      if (_vor[2] > 0.72) {
+        if (_vor[0] < 0.16) col = lerpHex(col, 0xb9bbd0, 0.45);
+        else if (_vor[0] < 0.22) col = lerpHex(col, 0x55556e, 0.55);
+      }
+      return col;
     }),
 
-    // 64x64 Weathered mossy grey-slate gothic masonry for gravestones, crypts & ruins
-    graveyard_cobble: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const row = py >> 2;
-      const off = (row & 1) * 4;
-      const bx = (px + off) & 7;
-      const by = py & 3;
-      const tone = hash2((px + off) >> 3, row, 137);
-      const grain = tileNoise(px / 32, py / 32, 8, 139);
-      if (bx === 0 || by === 0) return 0x222633;
-      const ramp = [0x50586e, 0x67708a, 0x808aa6, 0x9ba5c2];
-      let c = rampHex(ramp, tone * 0.55 + grain * 0.45);
-      if (by === 1) c = lerpHex(c, 0xcad3eb, 0.28);
+    // 128x128 irregular slate flagstones/cobbles: tileable Voronoi stones, deep mortar, bevels, mossy joints
+    graveyard_cobble: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (_x, _y, u, v) => {
+      tileVoronoi(u, v, 7, 137, _vor);
+      const gap = _vor[1];
+      const tone = _vor[2];
+      if (gap < 0.07) return 0x1e2130;
+      const grain = tileNoise(u, v, 32, 139);
+      let c = rampHex([0x4f566c, 0x626a84, 0x77809c, 0x8d96b2, 0xa2abc6], quantize(tone * 0.6 + grain * 0.4, 5));
+      if (gap < 0.13) c = lerpHex(c, 0x2c3142, 0.5);
+      if (gap < 0.2 && tileNoise(u, v, 10, 141) > 0.62) c = lerpHex(c, 0x4f7a5e, 0.55);
+      if (_vor[0] < 0.18 && tone > 0.5) c = lerpHex(c, 0xc4cbe0, 0.22);
       return c;
     }),
 
@@ -273,19 +329,20 @@ export function buildAllPainterlyTextures(): Record<PainterlyTextureId, THREE.Da
       return lerpHex(0x323b4f, 0x73829e, quantize(n * 0.6 + band * 0.4, 4));
     }),
 
-    // 64x64 Weathered carved basalt/volcanic sandstone arena stone for FinalBossMap
-    terrain_citadel: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const bx = px & 7;
-      const by = py & 7;
-      const tileH = hash2(px >> 3, py >> 3, 157);
-      const n = tileNoise(px / 32, py / 32, 8, 163);
-      if (bx === 0 || by === 0) return 0x382824;
-      const ramp = [0x6e554a, 0x876a5c, 0xa38270, 0xbd9a84];
-      let col = rampHex(ramp, tileH * 0.5 + n * 0.5);
-      if (bx === 1 || by === 1) col = lerpHex(col, 0xd6b8a3, 0.28);
-      return col;
+    // 128x128 polished obsidian/basalt: glassy sheen streaks, hairline fractures, rare gold mineral flecks
+    terrain_citadel: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (x, y, u, v) => {
+      const n = tileFbm(u, v, 4, 157);
+      tileVoronoi(u, v, 5, 159, _vor);
+      const sheen = Math.sin((u * 3 + v * 2 + n * 1.4) * Math.PI * 2) * 0.5 + 0.5;
+      let c = rampHex(
+        [0x5a4a52, 0x6a5860, 0x7c6870, 0x8f7a80, 0xa38c90],
+        quantize(n * 0.55 + _vor[2] * 0.25 + sheen * 0.2, 5),
+      );
+      if (sheen > 0.93) c = lerpHex(c, 0xd8c4c4, 0.35);
+      if (_vor[1] < 0.035) c = 0x2a1e24;
+      else if (_vor[1] < 0.07) c = lerpHex(c, 0x3a2a30, 0.5);
+      if (hash2(x, y, 163) > 0.993 && n > 0.55) c = 0xf0c060;
+      return c;
     }),
 
     // 64x64 Dark carved boss-arena monolith & armor basalt with weathered bronze trim
@@ -350,11 +407,7 @@ export function buildAllPainterlyTextures(): Record<PainterlyTextureId, THREE.Da
     }),
 
     // 64x64 Deeply grooved gnarled ancient tree bark + olive moss flecks (trees & Ent Boss!)
-    bark_grain: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
+    bark_grain: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (_x, _y, qu, qv) => {
       const warp = (tileNoise(qu, qv, 4, 211) - 0.5) * 0.14;
       const furrow = Math.sin((qu * 6 + warp * 5) * Math.PI * 2) * 0.5 + 0.5;
       const grain = tileFbm(qu * 2, qv * 0.5, 6, 223);
@@ -366,35 +419,31 @@ export function buildAllPainterlyTextures(): Record<PainterlyTextureId, THREE.Da
     }),
 
     // 64x64 SIGNATURE VALHEIM / PS1 DAPPLED PIXEL-LEAF PINE CANOPY (deep blue-teal shadow -> olive -> pale sunlit leaf dabs!)
-    foliage_pine: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
-      const clumpA = tileNoise(qu, qv, 6, 227);
-      const clumpB = tileNoise(qu + 0.37, qv - 0.21, 10, 231);
-      const dab = hash2(px, py, 235);
-      const val = clumpA * 0.52 + clumpB * 0.34 + dab * 0.14;
-      // High-contrast hand-painted Valheim leaf clumps: deep cool pine shadow -> sage -> sunlit top leaf
-      const leafRamp = [0x243d3b, 0x355949, 0x4e7a52, 0x709e5e, 0xa0c778, 0xcce09b];
-      return rampHex(leafRamp, (val - 0.12) / 0.78);
+    // (Sprint 3A: 128x128 full-res, lifted shadow floor so pines never crush to black under cel shadow)
+    foliage_pine: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (x, y, u, v) => {
+      const clump = tileFbm(u, v, 4, 227) * 0.75 + tileNoise(u, v, 12, 231) * 0.25;
+      let col = rampHex([0x3f6650, 0x4e7a58, 0x62905e, 0x7aa868, 0x98c27a], quantize(clump, 5));
+      // Herringbone needle strokes in 4px cells: lit stroke one way, shaded stroke the other
+      const lx = x & 3;
+      const ly = y & 3;
+      const h = hash2(x >> 2, y >> 2, 235);
+      if (h > 0.3) {
+        if (lx === ly) col = lerpHex(col, 0xc4df98, 0.32 + h * 0.18);
+        else if (lx + ly === 3 && h > 0.6) col = lerpHex(col, 0x2c4a40, 0.35);
+      }
+      return col;
     }),
 
     // 64x64 SIGNATURE VALHEIM / PS1 DAPPLED PIXEL-LEAF OAK CANOPY (bold chunky leaf clusters!)
-    foliage_oak: makeDataTexture(64, 64, (x, y) => {
-      const px = x >> 1;
-      const py = y >> 1;
-      const qu = px / 32;
-      const qv = py / 32;
-      // Chunky overlapping pixel leaf clusters with dark shadowed crevices between clumps!
-      const cx = ((px % 8) - 3.5) / 4;
-      const cy = ((py % 8) - 3.5) / 4;
-      const dist = Math.hypot(cx, cy);
-      const cluster = tileFbm(qu, qv, 5, 233);
-      const dither = hash2(px, py, 237) * 0.16;
-      const val = (1 - Math.min(1, dist)) * 0.44 + cluster * 0.44 + dither;
-      const leafRamp = [0x213b39, 0x335946, 0x4f7d4d, 0x73a159, 0xa4c975, 0xd4e69c];
-      return rampHex(leafRamp, (val - 0.16) / 0.74);
+    // (Sprint 3A: 128x128 full-res Voronoi leaf clumps — convex lit clumps, shaded crevices, lifted floor)
+    foliage_oak: makeDataTexture(TERRAIN_TEX, TERRAIN_TEX, (_x, _y, u, v) => {
+      tileVoronoi(u, v, 11, 233, _vor);
+      const cluster = tileFbm(u, v, 4, 237);
+      if (_vor[1] < 0.06) return 0x2f4f3c;
+      const val = (1 - Math.min(1, _vor[0] * 1.35)) * 0.55 + _vor[2] * 0.2 + cluster * 0.25;
+      let col = rampHex([0x3a5f43, 0x4b744c, 0x5f8c54, 0x79a662, 0x9cc677, 0xc6e094], quantize(val, 6));
+      if (_vor[1] < 0.12) col = lerpHex(col, 0x2f4f3c, 0.4);
+      return col;
     }),
 
     // 64x64 ICONIC MOSSY RUINED CASTLE STONE BRICK WITH HANGING GREEN PIXEL IVY!

@@ -38,12 +38,20 @@ import {
   type MilkShakeState,
 } from '../sim/camera';
 import {
+  SHARED_TOON_UNIFORMS,
   createSkyDomeMaterial,
+  setGlobalOutlineViewport,
   setGlobalPointLight,
+  setGlobalShadowFade,
   setGlobalToonLighting,
   setGlobalToonSettings,
   setGlobalToonTime,
 } from './toonShader';
+
+/** Camera-following orthographic sun shadow frustum half-extent (meters) & map resolution. */
+const SUN_SHADOW_HALF_EXTENT = 46;
+const SUN_SHADOW_MAP_SIZE = 2048;
+const SUN_SHADOW_DISTANCE = 90;
 import { PostProcessPipeline, type BiomeGradeConfig } from './PostProcessPipeline';
 import { TerrainMeshBuilder } from './TerrainMeshBuilder';
 import { EntityInstancer } from './EntityInstancer';
@@ -107,15 +115,15 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
         skyHorizon: 0x82b1ed,
         nightAmount: 0.52,
         biomeMode: 1,
-        sunDir: [-0.45, 0.74, 0.50],
+        sunDir: [-0.52, 0.62, 0.50],
         sunR: 0.72,
         sunG: 0.86,
         sunB: 1.0,
-        ambientR: 0.60,
-        ambientG: 0.68,
-        ambientB: 0.94,
-        shadowR: 0.24,
-        shadowG: 0.30,
+        ambientR: 0.42,
+        ambientG: 0.48,
+        ambientB: 0.68,
+        shadowR: 0.22,
+        shadowG: 0.28,
         shadowB: 0.54,
         highlightR: 0.84,
         highlightG: 0.94,
@@ -149,16 +157,16 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
         skyHorizon: 0xe6401c,
         nightAmount: 0.15,
         biomeMode: 3,
-        sunDir: [0.58, 0.66, 0.46],
+        sunDir: [0.60, 0.58, 0.46],
         sunR: 1.0,
         sunG: 0.86,
         sunB: 0.74,
-        ambientR: 0.84,
-        ambientG: 0.68,
-        ambientB: 0.62,
-        shadowR: 0.36,
-        shadowG: 0.18,
-        shadowB: 0.20,
+        ambientR: 0.58,
+        ambientG: 0.44,
+        ambientB: 0.42,
+        shadowR: 0.34,
+        shadowG: 0.16,
+        shadowB: 0.24,
         highlightR: 1.06,
         highlightG: 0.88,
         highlightB: 0.72,
@@ -190,16 +198,16 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
       skyHorizon: 0xfae4b0,
       nightAmount: 0.0,
       biomeMode: 1,
-      sunDir: [0.46, 0.74, 0.48],
+      sunDir: [0.52, 0.64, 0.46],
       sunR: 1.0,
       sunG: 0.96,
       sunB: 0.84,
-      ambientR: 0.84,
-      ambientG: 0.80,
-      ambientB: 0.74,
-      shadowR: 0.44,
+      ambientR: 0.58,
+      ambientG: 0.54,
+      ambientB: 0.52,
+      shadowR: 0.42,
       shadowG: 0.32,
-      shadowB: 0.28,
+      shadowB: 0.46,
       highlightR: 1.04,
       highlightG: 0.96,
       highlightB: 0.82,
@@ -232,16 +240,16 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
       skyHorizon: 0x6b5896,
       nightAmount: 0.88,
       biomeMode: 2,
-      sunDir: [-0.32, 0.64, -0.70],
+      sunDir: [-0.38, 0.58, -0.72],
       sunR: 0.92,
       sunG: 0.86,
       sunB: 1.0,
-      ambientR: 0.74,
-      ambientG: 0.74,
-      ambientB: 0.82,
-      shadowR: 0.20,
-      shadowG: 0.18,
-      shadowB: 0.38,
+      ambientR: 0.50,
+      ambientG: 0.48,
+      ambientB: 0.64,
+      shadowR: 0.22,
+      shadowG: 0.20,
+      shadowB: 0.46,
       highlightR: 0.96,
       highlightG: 0.90,
       highlightB: 1.05,
@@ -275,16 +283,16 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
       skyHorizon: 0xe63c1c,
       nightAmount: 0.22,
       biomeMode: 3,
-      sunDir: [0.22, 0.58, -0.78],
+      sunDir: [0.32, 0.56, -0.76],
       sunR: 1.0,
       sunG: 0.88,
       sunB: 0.72,
-      ambientR: 0.82,
-      ambientG: 0.66,
-      ambientB: 0.64,
+      ambientR: 0.58,
+      ambientG: 0.44,
+      ambientB: 0.46,
       shadowR: 0.30,
-      shadowG: 0.14,
-      shadowB: 0.18,
+      shadowG: 0.13,
+      shadowB: 0.24,
       highlightR: 1.06,
       highlightG: 0.90,
       highlightB: 0.74,
@@ -318,16 +326,16 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
       skyHorizon: 0x735ca8,
       nightAmount: 0.68,
       biomeMode: 0,
-      sunDir: [-0.48, 0.72, 0.50],
+      sunDir: [-0.54, 0.62, 0.52],
       sunR: 0.94,
       sunG: 0.92,
       sunB: 1.0,
-      ambientR: 0.74,
-      ambientG: 0.72,
-      ambientB: 0.90,
-      shadowR: 0.22,
-      shadowG: 0.20,
-      shadowB: 0.44,
+      ambientR: 0.46,
+      ambientG: 0.44,
+      ambientB: 0.62,
+      shadowR: 0.24,
+      shadowG: 0.22,
+      shadowB: 0.50,
       highlightR: 0.98,
       highlightG: 0.95,
       highlightB: 1.04,
@@ -360,16 +368,16 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
       skyHorizon: 0xb83522,
       nightAmount: 0.35,
       biomeMode: 3,
-      sunDir: [0.42, 0.72, -0.52],
+      sunDir: [0.46, 0.62, -0.56],
       sunR: 1.0,
       sunG: 0.90,
       sunB: 0.78,
-      ambientR: 0.82,
-      ambientG: 0.68,
-      ambientB: 0.66,
-      shadowR: 0.28,
-      shadowG: 0.12,
-      shadowB: 0.16,
+      ambientR: 0.54,
+      ambientG: 0.42,
+      ambientB: 0.44,
+      shadowR: 0.30,
+      shadowG: 0.13,
+      shadowB: 0.22,
       highlightR: 1.05,
       highlightG: 0.88,
       highlightB: 0.76,
@@ -402,16 +410,16 @@ export function getStageLightingPreset(mapId: MapId, tier: MapTier): StageLighti
     skyHorizon: 0x42b0c7,
     nightAmount: 0.0,
     biomeMode: 0,
-    sunDir: [0.46, 0.78, 0.44],
+    sunDir: [0.54, 0.64, 0.42],
     sunR: 1.0,
     sunG: 0.96,
     sunB: 0.85,
-    ambientR: 0.80,
-    ambientG: 0.82,
-    ambientB: 0.80,
-    shadowR: 0.22,
-    shadowG: 0.32,
-    shadowB: 0.44,
+    ambientR: 0.50,
+    ambientG: 0.54,
+    ambientB: 0.58,
+    shadowR: 0.26,
+    shadowG: 0.36,
+    shadowB: 0.54,
     highlightR: 1.04,
     highlightG: 0.98,
     highlightB: 0.84,
@@ -450,6 +458,16 @@ export class ThreeRenderer implements IRenderer {
   private readonly skyDomeGeo: THREE.SphereGeometry;
   private readonly skyDomeMat: THREE.ShaderMaterial;
   private readonly skyDome: THREE.Mesh;
+
+  /** Real-time directional sun shadow caster (drives MK-Toon shadow-map sampling). */
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly _sunRight = new THREE.Vector3();
+  private readonly _sunUp = new THREE.Vector3();
+  private readonly _sunFocus = new THREE.Vector3();
+  private readonly _frustum = new THREE.Frustum();
+  private readonly _projScreen = new THREE.Matrix4();
+  private readonly _camFwd = new THREE.Vector3();
+  private readonly _shadowRegion = { x: 0, z: 0, radius: SUN_SHADOW_HALF_EXTENT };
 
   private readonly assets: AssetRegistry;
   private readonly unsubscribeAssets: () => void;
@@ -527,6 +545,23 @@ export class ThreeRenderer implements IRenderer {
     this.skyDome.renderOrder = -100;
     this.scene.add(this.skyDome);
 
+    // Sun shadow light: only its shadow map is consumed (MK-Toon shaders do their own cel lighting).
+    this.sunLight = new THREE.DirectionalLight(0xffffff, 1.0);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(SUN_SHADOW_MAP_SIZE, SUN_SHADOW_MAP_SIZE);
+    const shCam = this.sunLight.shadow.camera;
+    shCam.left = -SUN_SHADOW_HALF_EXTENT;
+    shCam.right = SUN_SHADOW_HALF_EXTENT;
+    shCam.top = SUN_SHADOW_HALF_EXTENT;
+    shCam.bottom = -SUN_SHADOW_HALF_EXTENT;
+    shCam.near = 1;
+    shCam.far = SUN_SHADOW_DISTANCE * 2.2;
+    shCam.updateProjectionMatrix();
+    this.sunLight.shadow.bias = -0.0008;
+    this.sunLight.shadow.normalBias = 0.045;
+    this.sunLight.shadow.radius = 1.4;
+    this.scene.add(this.sunLight, this.sunLight.target);
+
     this.terrainBuilder = new TerrainMeshBuilder(this.assets);
     this.entityInstancer = new EntityInstancer(this.assets);
     this.vfxPool = new VfxPool();
@@ -595,6 +630,8 @@ export class ThreeRenderer implements IRenderer {
         });
         gl.outputColorSpace = THREE.SRGBColorSpace;
         gl.toneMapping = THREE.NoToneMapping;
+        gl.shadowMap.enabled = true;
+        gl.shadowMap.type = THREE.PCFShadowMap;
         gl.info.autoReset = false;
         gl.domElement.style.display = 'block';
         gl.domElement.style.width = '100%';
@@ -670,6 +707,9 @@ export class ThreeRenderer implements IRenderer {
       this.renderer.setPixelRatio(effDpr);
       this.renderer.setSize(w, h, false);
       this.postProcess.resize(w, h, effDpr);
+      setGlobalOutlineViewport(w * effDpr, h * effDpr);
+    } else {
+      setGlobalOutlineViewport(w, h);
     }
 
     this.floatingText.resize(w, h, dpr);
@@ -883,6 +923,22 @@ export class ThreeRenderer implements IRenderer {
     // Update camera
     this.updateCamera(prevState, currState, alpha, dtSec);
     this.skyDome.position.copy(this.camera.position);
+    this.updateSunShadow(px, py, pz);
+
+    // Per-frame static prop / ground-dressing compaction (main-pass frustum + shadow-pass subsets)
+    this.camera.updateMatrixWorld();
+    this._projScreen.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this._frustum.setFromProjectionMatrix(this._projScreen);
+    this.camera.getWorldDirection(this._camFwd);
+    this.terrainBuilder.updateVisibility(
+      this._frustum,
+      this.camera.position.x,
+      this.camera.position.z,
+      this._camFwd.x,
+      this._camFwd.y,
+      this._camFwd.z,
+      this._shadowRegion,
+    );
 
     // Update player contact shadow
     this.terrainBuilder.updateContactShadow(px, py, pz, !currState.player.dead);
@@ -1076,6 +1132,51 @@ export class ThreeRenderer implements IRenderer {
     } else {
       setGlobalPointLight(3, 0, 0, 0, 0, 0, 0, 0, 0);
     }
+  }
+
+  /**
+   * Re-centers the orthographic sun shadow frustum slightly ahead of the camera (so the visible
+   * play space gets crisp shadows) and snaps it to whole shadow texels in light space so static
+   * shadow edges never shimmer while the player moves. ZERO allocations.
+   */
+  private updateSunShadow(px: number, py: number, pz: number): void {
+    const sun = SHARED_TOON_UNIFORMS.uSunDir.value;
+    this.camera.getWorldDirection(this._sunFocus);
+    const fx = this._sunFocus.x;
+    const fz = this._sunFocus.z;
+    const fLen = Math.hypot(fx, fz) || 1;
+    const ahead = SUN_SHADOW_HALF_EXTENT * 0.42;
+    let cx = px + (fx / fLen) * ahead;
+    let cy = py;
+    let cz = pz + (fz / fLen) * ahead;
+
+    // Light-space basis (right/up perpendicular to the sun direction) for texel snapping
+    this._sunRight.set(0, 1, 0).cross(sun);
+    if (this._sunRight.lengthSq() < 1e-6) this._sunRight.set(1, 0, 0);
+    this._sunRight.normalize();
+    this._sunUp.copy(sun).cross(this._sunRight).normalize();
+    const texel = (SUN_SHADOW_HALF_EXTENT * 2) / SUN_SHADOW_MAP_SIZE;
+    const r = cx * this._sunRight.x + cy * this._sunRight.y + cz * this._sunRight.z;
+    const u = cx * this._sunUp.x + cy * this._sunUp.y + cz * this._sunUp.z;
+    const d = cx * sun.x + cy * sun.y + cz * sun.z;
+    const rs = Math.round(r / texel) * texel;
+    const us = Math.round(u / texel) * texel;
+    cx = this._sunRight.x * rs + this._sunUp.x * us + sun.x * d;
+    cy = this._sunRight.y * rs + this._sunUp.y * us + sun.y * d;
+    cz = this._sunRight.z * rs + this._sunUp.z * us + sun.z * d;
+
+    this.sunLight.target.position.set(cx, cy, cz);
+    this.sunLight.position.set(
+      cx + sun.x * SUN_SHADOW_DISTANCE,
+      cy + sun.y * SUN_SHADOW_DISTANCE,
+      cz + sun.z * SUN_SHADOW_DISTANCE,
+    );
+    this.sunLight.target.updateMatrixWorld();
+    // Shadow-relevant caster region: the ortho box footprint plus the sun-ward reach of tall props
+    this._shadowRegion.x = cx;
+    this._shadowRegion.z = cz;
+    this._shadowRegion.radius = SUN_SHADOW_HALF_EXTENT * 1.05;
+    setGlobalShadowFade(cx, cy, cz, SUN_SHADOW_HALF_EXTENT * 0.98, this.darknessBlend > 0.5 ? 0.35 : 1.0);
   }
 
   // ---- Internal Lighting & Camera Helpers ----

@@ -64,7 +64,47 @@ export const SHARED_OUTLINE_UNIFORMS = {
   uGlobalThickness: { value: 1.0 },
   uOutlineEnabled: { value: 1.0 },
   uBiomeInkTint: { value: new THREE.Color(0x090814) },
+  /** Drawing-buffer pixel size (1/w, 1/h) so inverted-hull ink lines stay screen-consistent. */
+  uInvViewport: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+  /** Ink line pixel scale relative to a 720p reference buffer height. */
+  uOutlinePxScale: { value: 1.0 },
 };
+
+/**
+ * Shared real-time sun shadow-map uniforms. xyz = world-space center of the camera-following
+ * shadow frustum, w = radius at which cast shadows fade out (avoids a hard frustum edge pop).
+ */
+export const SHARED_SHADOW_UNIFORMS = {
+  uShadowFadeSphere: { value: new THREE.Vector4(0, 0, 0, 60) },
+  /** 0..1 strength of real cast shadows (0 disables sampling cost-free on the GPU side). */
+  uShadowStrength: { value: 1.0 },
+};
+
+/** Update the screen-consistent outline viewport (call on resize; zero allocations). */
+export function setGlobalOutlineViewport(bufferWidth: number, bufferHeight: number): void {
+  const w = Math.max(1, bufferWidth);
+  const h = Math.max(1, bufferHeight);
+  SHARED_OUTLINE_UNIFORMS.uInvViewport.value.set(1 / w, 1 / h);
+  SHARED_OUTLINE_UNIFORMS.uOutlinePxScale.value = Math.max(0.6, Math.min(3.0, h / 720));
+}
+
+/** Update the camera-following shadow fade sphere (zero allocations). */
+export function setGlobalShadowFade(x: number, y: number, z: number, radius: number, strength = 1): void {
+  SHARED_SHADOW_UNIFORMS.uShadowFadeSphere.value.set(x, y, z, radius);
+  SHARED_SHADOW_UNIFORMS.uShadowStrength.value = strength;
+}
+
+/**
+ * Three.js light/shadow uniform block required by `lights: true` ShaderMaterials so the
+ * renderer can feed directional shadow maps into our custom MK-Toon shaders.
+ */
+function createLightUniforms(): Record<string, THREE.IUniform> {
+  return {
+    ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
+    uShadowFadeSphere: SHARED_SHADOW_UNIFORMS.uShadowFadeSphere,
+    uShadowStrength: SHARED_SHADOW_UNIFORMS.uShadowStrength,
+  };
+}
 
 /**
  * Update a single real-time dynamic point light slot [0..3] with ZERO allocations.
@@ -184,6 +224,8 @@ export interface MkToonMaterialOptions {
   gloss?: number;
   /** Comic pen-and-ink shadow hatching intensity [0..1]. Default 0.38. */
   hatchStrength?: number;
+  /** Instanced ground dressing: blades smoothly shrink into the turf toward this camera distance (0 = off). */
+  grassFadeDistance?: number;
 }
 
 const POINT_LIGHTS_GLSL = /* glsl */ `
@@ -230,14 +272,69 @@ float evalComicHatch(vec3 worldPos, vec3 N, float shadowDepth) {
 }
 `;
 
+/**
+ * Real directional sun shadow-map sampling for custom MK-Toon ShaderMaterials (requires `lights: true`
+ * + the Three.js light uniform block). Shadows fade out smoothly at the edge of the camera-following
+ * shadow frustum so there is never a hard pop line.
+ */
+const SUN_SHADOW_FRAG_GLSL = /* glsl */ `
+#include <packing>
+#include <shadowmap_pars_fragment>
+uniform vec4 uShadowFadeSphere;
+uniform float uShadowStrength;
+
+float sampleSunShadow(vec3 worldPos) {
+  float s = 1.0;
+  #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+    if (uShadowStrength > 0.001) {
+      DirectionalLightShadow dls = directionalLightShadows[ 0 ];
+      s = getShadow( directionalShadowMap[ 0 ], dls.shadowMapSize, dls.shadowIntensity, dls.shadowBias, dls.shadowRadius, vDirectionalShadowCoord[ 0 ] );
+      float edgeFade = smoothstep(uShadowFadeSphere.w * 0.72, uShadowFadeSphere.w, length(worldPos.xz - uShadowFadeSphere.xz));
+      s = mix(s, 1.0, max(edgeFade, 1.0 - uShadowStrength));
+    }
+  #endif
+  return s;
+}
+`;
+
+/**
+ * Shared punchy MK-Toon Gooch/Cel ramp: cool Gooch shadow -> crisp terminator band -> warm sunlit key.
+ * `shadow` is the cast-shadow visibility [0..1]; cast shadows snap crisply into the shadow band.
+ */
+const MK_CEL_RAMP_GLSL = /* glsl */ `
+float mkCelLightBand(float ndl, float bands) {
+  float hl = ndl * 0.5 + 0.5;
+  if (bands < 2.5) {
+    return smoothstep(0.46, 0.52, hl);
+  }
+  return smoothstep(0.38, 0.44, hl) * 0.42 + smoothstep(0.58, 0.64, hl) * 0.58;
+}
+
+vec3 mkGoochCel(vec3 albedo, float band, vec3 sunColor, vec3 highlightTint, vec3 ambientColor, vec3 shadowTint) {
+  // Cool Gooch shadow keeps form readable (never muddy black), warm key light pops the sunlit planes.
+  vec3 coolShadow = albedo * (shadowTint * 1.22 + ambientColor * 0.34);
+  vec3 warmLit = albedo * (sunColor * 1.04 + highlightTint * 0.06);
+  // Slightly saturated terminator band (painterly subsurface warmth on the light/shadow edge)
+  vec3 terminator = mix(coolShadow, warmLit, 0.56);
+  float lum = dot(terminator, vec3(0.299, 0.587, 0.114));
+  terminator = mix(vec3(lum), terminator, 1.14);
+  if (band < 0.42) {
+    return mix(coolShadow, terminator, band / 0.42);
+  }
+  return mix(terminator, warmLit, (band - 0.42) / 0.58);
+}
+`;
+
 const MK_TOON_VERTEX_SHADER = /* glsl */ `
 #include <common>
 #include <fog_pars_vertex>
+#include <shadowmap_pars_vertex>
 
 uniform float uTime;
 uniform vec2 uWindDir;
 uniform float uWindStrength;
 uniform vec2 uUvScale;
+uniform float uGrassFadeDist;
 
 varying vec3 vWorldNormal;
 varying vec3 vWorldPos;
@@ -282,11 +379,27 @@ void main() {
     worldPos4.y -= abs(sway) * 0.18;
   }
 
+  if (uGrassFadeDist > 0.0) {
+    #ifdef USE_INSTANCING
+      float originY = (modelMatrix * instMat * vec4(0.0, 0.0, 0.0, 1.0)).y;
+    #else
+      float originY = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).y;
+    #endif
+    float camD = length(worldPos4.xz - cameraPosition.xz);
+    float keep = 1.0 - smoothstep(uGrassFadeDist * 0.68, uGrassFadeDist * 0.97, camD);
+    worldPos4.y = originY + (worldPos4.y - originY) * keep;
+  }
+
   vWorldPos = worldPos4.xyz;
   vWorldNormal = normalize(normalMat * objectNormal);
 
   vec4 mvPosition = viewMatrix * worldPos4;
   gl_Position = projectionMatrix * mvPosition;
+
+  // Real sun shadow-map coordinates (Three.js shadow chunk integration)
+  vec4 worldPosition = worldPos4;
+  vec3 transformedNormal = normalize(mat3(viewMatrix) * vWorldNormal);
+  #include <shadowmap_vertex>
 
   #include <fog_vertex>
 }
@@ -329,6 +442,8 @@ varying float vLocalY;
 
 ${POINT_LIGHTS_GLSL}
 ${INK_HATCH_GLSL}
+${SUN_SHADOW_FRAG_GLSL}
+${MK_CEL_RAMP_GLSL}
 
 void main() {
   vec3 N;
@@ -350,27 +465,15 @@ void main() {
     albedo *= mix(vec3(1.0), texel.rgb, uMapStrength);
   }
 
-  // Soft-stepped Valheim/PS1 directional cel shading that lets hand-painted pixel textures shine cleanly!
+  // Punchy MK-Toon Gooch/Cel: 2-3 crisp bands, real cast shadows snap into the cool shadow band.
   float ndl = dot(N, L);
-  float halfLambert = ndl * 0.5 + 0.5;
-  float groundAo = mix(0.84, 1.03, smoothstep(-0.05, 1.15, vLocalY));
+  // Grass/foliage cards use up-normals: soften so blades never flip to full shadow by facing.
+  if (uWindStrength > 0.0001) ndl = max(ndl, 0.35);
+  float sunVis = sampleSunShadow(vWorldPos);
+  float groundAo = mix(0.86, 1.02, smoothstep(-0.05, 1.15, vLocalY));
 
-  float cel;
-  if (uCelBands < 2.5) {
-    cel = smoothstep(0.42, 0.54, halfLambert);
-  } else {
-    float band1 = smoothstep(0.28, 0.40, halfLambert) * 0.50;
-    float band2 = smoothstep(0.60, 0.72, halfLambert) * 0.50;
-    cel = band1 + band2;
-  }
-
-  // Cohesive earthy cool-shadow -> rich natural midtone -> warm sunlit highlight
-  vec3 deepInkShadow = albedo * uShadowTint * (0.62 + 0.34 * uAmbientColor);
-  vec3 midTone = albedo * mix(uAmbientColor, uSunColor, 0.48) * 1.06;
-  vec3 warmLit = albedo * mix(uSunColor, uHighlightTint, 0.42) * 1.18;
-  vec3 litColor = cel < 0.5
-    ? mix(deepInkShadow, midTone, cel * 2.0)
-    : mix(midTone, warmLit, (cel - 0.5) * 2.0);
+  float cel = mkCelLightBand(ndl, uCelBands) * smoothstep(0.28, 0.62, sunVis);
+  vec3 litColor = mkGoochCel(albedo, cel, uSunColor, uHighlightTint, uAmbientColor, uShadowTint);
 
   // Hatching kept optional (default 0.0) so crunchy PS1 pixel textures stay clean and legible
   if (uHatchStrength > 0.01 && uWindStrength < 0.001) {
@@ -383,7 +486,7 @@ void main() {
 
   // Hemisphere sky/ground bounce for grounded 3D readability
   float hemiFactor = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-  vec3 hemiBounce = mix(uGroundTint, uSkyTint, hemiFactor) * albedo * 0.14;
+  vec3 hemiBounce = mix(uGroundTint, uSkyTint, hemiFactor) * albedo * 0.10;
   litColor += hemiBounce;
 
   // Real-time dynamic point lights (staves, fireballs, lamps, shrines, pylons!)
@@ -398,17 +501,17 @@ void main() {
     litColor += uHighlightTint * (specMain * 0.85 + specBroad);
   }
 
-  // Tasteful clean silhouette Fresnel rim (never milky white washout)
+  // Warm sunlit rim on the key side (crisp cel step), cool sky counter-rim on the shadow side.
   float ndv = clamp(dot(N, V), 0.0, 1.0);
   float fresnel = pow(1.0 - ndv, uRimPower);
-  float sunGate = smoothstep(-0.20, 0.48, ndl);
-  float keyRimStep = smoothstep(uRimThreshold, uRimThreshold + 0.10, fresnel * (0.24 + 0.76 * sunGate));
-  vec3 keyRimTint = mix(uRimColor, uHighlightTint * 1.05, 0.35);
-  litColor += keyRimTint * keyRimStep * (uRimStrength * 0.72);
+  float sunGate = smoothstep(-0.20, 0.48, ndl) * smoothstep(0.2, 0.6, sunVis);
+  float keyRimStep = smoothstep(uRimThreshold, uRimThreshold + 0.06, fresnel * (0.20 + 0.80 * sunGate));
+  vec3 keyRimTint = mix(uRimColor, uSunColor * vec3(1.08, 0.98, 0.84), 0.55);
+  litColor += keyRimTint * keyRimStep * (uRimStrength * 0.70) * (0.35 + 0.65 * sunGate);
 
-  // Subtle dark-side atmospheric sky counter-rim so shadows keep form
-  float backRimStep = smoothstep(0.62, 0.76, fresnel * (1.0 - sunGate));
-  litColor += (uSkyTint * 0.72 + vec3(0.05, 0.06, 0.10)) * backRimStep * (uRimStrength * 0.24);
+  // Cool Gooch counter-rim so the shadow side keeps a crisp readable silhouette
+  float backRimStep = smoothstep(0.58, 0.68, fresnel * (1.0 - sunGate));
+  litColor += (uSkyTint * 0.62 + vec3(0.04, 0.06, 0.12)) * backRimStep * (uRimStrength * 0.30);
 
   // HDR Emissive accents (values > 1.0 trigger subtle selective bloom on eyes/runes/lasers)
   litColor += uEmissive * uEmissiveIntensity;
@@ -436,6 +539,7 @@ export function createMkToonMaterial(options: MkToonMaterialOptions = {}): THREE
 
   const uniforms: Record<string, THREE.IUniform> = {
     ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+    ...createLightUniforms(),
     uBaseColor: { value: baseColor },
     uMap: { value: options.map ?? null },
     uHasMap: { value: options.map ? 1.0 : 0.0 },
@@ -454,6 +558,7 @@ export function createMkToonMaterial(options: MkToonMaterialOptions = {}): THREE
     uPointLightPos: SHARED_TOON_UNIFORMS.uPointLightPos,
     uPointLightCol: SHARED_TOON_UNIFORMS.uPointLightCol,
     uWindStrength: { value: options.windStrength ?? 0.0 },
+    uGrassFadeDist: { value: options.grassFadeDistance ?? 0.0 },
     uRimColor: { value: rimColor },
     uRimStrength: { value: options.rimStrength ?? 0.38 },
     uRimPower: { value: options.rimPower ?? 2.6 },
@@ -472,6 +577,7 @@ export function createMkToonMaterial(options: MkToonMaterialOptions = {}): THREE
     vertexShader: MK_TOON_VERTEX_SHADER,
     fragmentShader: MK_TOON_FRAGMENT_SHADER,
     fog: true,
+    lights: true,
     transparent: options.transparent ?? false,
     depthWrite: options.depthWrite ?? !(options.transparent ?? false),
     side: options.side ?? THREE.FrontSide,
@@ -491,11 +597,36 @@ export interface MkTerrainMaterialOptions {
   rimStrength?: number;
   biomeMode?: 0 | 1 | 2 | 3; // 0=Forest, 1=Desert, 2=Graveyard, 3=FinalBossMap
   arenaRadius?: number;
+  /** World meters covered by one ground texture tile (crisp pixel texel density). */
+  groundTileMeters?: number;
+  /** World meters covered by one cliff texture tile. */
+  cliffTileMeters?: number;
+}
+
+/** Average linear-ish RGB of a DataTexture (used to fade NearestFilter detail at distance, no shimmer). */
+export function computeTextureAverage(tex: THREE.Texture | null, out = new THREE.Color(0.8, 0.8, 0.8)): THREE.Color {
+  const img = tex?.image as { data?: ArrayLike<number>; width?: number; height?: number } | undefined;
+  if (!img || !img.data || !img.width || !img.height) return out;
+  const data = img.data;
+  const n = img.width * img.height;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (let i = 0; i < n; i++) {
+    r += data[i * 4]!;
+    g += data[i * 4 + 1]!;
+    b += data[i * 4 + 2]!;
+  }
+  // Textures are sRGB-tagged; approximate the GPU's sRGB->linear decode for the averaged texel.
+  const toLin = (c: number) => Math.pow(c / (255 * n), 2.2);
+  out.setRGB(toLin(r), toLin(g), toLin(b), THREE.LinearSRGBColorSpace);
+  return out;
 }
 
 const MK_TERRAIN_VERTEX_SHADER = /* glsl */ `
 #include <common>
 #include <fog_pars_vertex>
+#include <shadowmap_pars_vertex>
 
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
@@ -515,6 +646,10 @@ void main() {
   vec4 mvPosition = viewMatrix * worldPos4;
   gl_Position = projectionMatrix * mvPosition;
 
+  vec4 worldPosition = worldPos4;
+  vec3 transformedNormal = normalize(mat3(viewMatrix) * vWorldNormal);
+  #include <shadowmap_vertex>
+
   #include <fog_vertex>
 }
 `;
@@ -528,6 +663,12 @@ uniform sampler2D uMap;
 uniform float uHasMap;
 uniform sampler2D uCliffMap;
 uniform float uHasCliffMap;
+uniform vec3 uMapAvg;
+uniform vec3 uCliffAvg;
+uniform vec2 uMapSize;
+uniform vec2 uCliffSize;
+uniform float uGroundTile;
+uniform float uCliffTile;
 uniform float uBiomeMode;
 uniform float uArenaRadius;
 uniform vec3 uSunDir;
@@ -549,7 +690,8 @@ varying vec3 vWorldNormal;
 varying vec3 vTintColor;
 
 ${POINT_LIGHTS_GLSL}
-${INK_HATCH_GLSL}
+${SUN_SHADOW_FRAG_GLSL}
+${MK_CEL_RAMP_GLSL}
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -576,143 +718,168 @@ float fbm2(vec2 p) {
   return v;
 }
 
+vec2 rot2(vec2 p, float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+// Crisp NearestFilter pixel texel up close, smoothly resolved to the texture's average color once a
+// texel becomes smaller than ~1.5 screen pixels (kills distance shimmer/moire without mipmaps).
+vec3 sampleCrisp(sampler2D tex, vec2 uv, vec2 texSize, vec3 avg) {
+  vec3 t = texture2D(tex, uv).rgb;
+  vec2 fw = fwidth(uv) * texSize;
+  float footprint = max(fw.x, fw.y);
+  return mix(t, avg, smoothstep(0.85, 2.4, footprint));
+}
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
 void main() {
-  // Smooth painterly terrain normal with light low-poly facet crispness (avoids harsh triangular checker artifacts)
   vec3 flatN = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
   if (!gl_FrontFacing) flatN = -flatN;
   vec3 smoothN = normalize(vWorldNormal);
-  vec3 N = normalize(mix(smoothN, flatN, 0.38));
+  vec3 N = normalize(mix(smoothN, flatN, 0.30));
 
   vec3 V = normalize(cameraPosition - vWorldPos);
   vec3 L = normalize(uSunDir);
+  vec2 wp = vWorldPos.xz;
 
-  // Crisp Valheim/PS1 world-space pixel-art texel scale so chunky hand-painted ground tiles read clearly!
-  vec2 groundUvA = vWorldPos.xz * (uBiomeMode > 0.5 && uBiomeMode < 1.5 ? 0.08 : 0.145);
-  vec2 groundUvB = (vWorldPos.xz * 0.055) + vec2(0.37, 0.61);
-  vec3 groundTex = uHasMap > 0.5
-    ? mix(texture2D(uMap, groundUvA).rgb, texture2D(uMap, groundUvB).rgb, uBiomeMode > 0.5 && uBiomeMode < 1.5 ? 0.45 : 0.18)
-    : vec3(1.0);
+  // ---- Anti-tiling world-space ground detail: two rotated scales picked by an organic noise mask ----
+  vec3 groundTex = vec3(1.0);
+  float avgL = 1.0;
+  if (uHasMap > 0.5) {
+    vec2 uvA = wp / uGroundTile;
+    vec2 uvB = rot2(wp, 0.6435) / (uGroundTile * 1.37) + vec2(0.37, 0.61);
+    vec3 gA = sampleCrisp(uMap, uvA, uMapSize, uMapAvg);
+    vec3 gB = sampleCrisp(uMap, uvB, uMapSize, uMapAvg);
+    float pick = smoothstep(0.47, 0.53, fbm2(wp * 0.055 + vec2(7.3, -2.9)));
+    groundTex = mix(gA, gB, pick);
+    avgL = max(luma(uMapAvg), 0.08);
+  }
+  // Normalize around the texture's average so the biome vertex palette keeps its exact value/hue identity
+  vec3 groundDetail = groundTex / avgL;
 
-  // Triplanar cliff stone masonry so vertical ledges show weathered mossy stone/sandstone blocks!
+  // ---- Triplanar-style cliff strata (dominant-axis projection, crisp pixel stone) ----
   vec3 absN = abs(N);
   vec2 cliffUv = absN.x > absN.z
-    ? vec2(vWorldPos.z * 0.14, vWorldPos.y * 0.15)
-    : vec2(vWorldPos.x * 0.14, vWorldPos.y * 0.15);
-  vec3 cliffTex = uHasCliffMap > 0.5 ? texture2D(uCliffMap, cliffUv).rgb : groundTex;
+    ? vec2(vWorldPos.z, vWorldPos.y) / uCliffTile
+    : vec2(vWorldPos.x, vWorldPos.y) / uCliffTile;
+  vec3 cliffDetail = groundDetail;
+  if (uHasCliffMap > 0.5) {
+    cliffDetail = sampleCrisp(uCliffMap, cliffUv, uCliffSize, uCliffAvg) / max(luma(uCliffAvg), 0.08);
+  }
 
   // Slope mask: 0 = walkable floor, 1 = steep cliff/rock wall
   float slopeMask = smoothstep(0.30, 0.54, 1.0 - clamp(N.y, 0.0, 1.0));
-  vec3 detailTex = mix(groundTex, cliffTex, slopeMask);
+  vec3 detail = mix(groundDetail, cliffDetail, slopeMask);
 
-  // Subtle organic macro lighting patches across hills & valleys
-  float macroA = fbm2(vWorldPos.xz * 0.036);
-  float macroB = fbm2(vWorldPos.xz * 0.088 + vec2(17.3, 9.1));
-  float macroShade = 0.90 + macroA * 0.18 + (macroB - 0.5) * 0.06;
+  // Organic macro value/hue patches so huge floors never read as a repeating carpet
+  float macroA = fbm2(wp * 0.031);
+  float macroB = fbm2(wp * 0.083 + vec2(17.3, 9.1));
+  float macroShade = 0.88 + macroA * 0.22 + (macroB - 0.5) * 0.08;
 
-  float texWeight = uBiomeMode > 0.5 && uBiomeMode < 1.5 ? 0.44 : uBiomeMode > 2.5 ? 0.72 : 0.84;
-  vec3 albedo = uBaseColor * vTintColor * mix(vec3(1.0), detailTex, texWeight) * macroShade;
+  float texWeight = uBiomeMode > 0.5 && uBiomeMode < 1.5 ? 0.62 : uBiomeMode > 2.5 ? 0.80 : 0.88;
+  vec3 albedo = uBaseColor * vTintColor * mix(vec3(1.0), detail, texWeight) * macroShade;
   vec3 extraEmissive = vec3(0.0);
 
   if (uBiomeMode > 2.5) {
-    // FINAL BOSS ARENA: Weathered stepped carved desert-volcanic stone slabs + warm rim rings & molten chasm!
-    float r = length(vWorldPos.xz);
-    float ang = atan(vWorldPos.z, vWorldPos.x);
+    // FINAL BOSS CITADEL: carved obsidian slab rings with deep seams + gold inlay battle rings + molten rim
+    float r = length(wp);
+    float ang = atan(wp.y, wp.x);
+    float ringW = 5.2;
+    float ringIdx = floor(r / ringW);
+    float segs = max(10.0, floor(6.2831853 * (ringIdx + 0.5) * ringW / 4.6));
+    float angT = (ang / 6.2831853 + 0.5) * segs + hash21(vec2(ringIdx, 3.1)) * 7.0;
+    float radialSeam = abs(fract(r / ringW) - 0.5);
+    float angularSeam = abs(fract(angT) - 0.5);
+    float seamW = 0.018 + 0.006 * step(r, 8.0);
+    float seam = max(1.0 - smoothstep(0.5 - seamW * 2.2, 0.5 - seamW, 0.5 - radialSeam),
+                     (1.0 - smoothstep(0.5 - seamW * 2.6, 0.5 - seamW * 1.2, 0.5 - angularSeam)) * step(4.0, r));
+    float slabId = hash21(vec2(ringIdx, floor(angT)));
+    // Bevelled slab edges catch the light on one side, darken on the other (carved relief read)
+    float bevel = smoothstep(0.38, 0.48, fract(r / ringW)) * (1.0 - smoothstep(0.48, 0.5, fract(r / ringW)));
+    albedo *= (0.82 + slabId * 0.30) * (1.0 + bevel * 0.10);
+    albedo *= 1.0 - clamp(seam, 0.0, 1.0) * 0.62 * (1.0 - slopeMask);
 
-    // Carved radial stone block rings with dark recessed seams
-    float radialTile = abs(fract(r / 6.5) - 0.5);
-    float angularTile = abs(fract((ang / 6.2831853) * 36.0) - 0.5);
-    float slabSeam = (1.0 - smoothstep(0.015, 0.04, radialTile)) +
-                     (1.0 - smoothstep(0.015, 0.04, angularTile)) * step(8.0, r);
-    float slabId = hash21(vec2(floor(r / 6.5), floor((ang / 6.2831853) * 36.0)));
-    albedo *= (0.90 + slabId * 0.18) * (1.0 - clamp(slabSeam, 0.0, 1.0) * 0.36);
-
-    // Subtle inlaid bronze battle-ring markings (clean tactical cues, not loud yellow glow!)
+    // Central rune sigil + gold inlay battle rings (crisp metallic bands)
     float d1 = abs(r - 22.0);
     float d2 = abs(r - 48.0);
     float d3 = abs(r - (uArenaRadius - 3.6));
     float ringDist = min(d1, min(d2, d3));
-    float bronzeBand = 1.0 - smoothstep(0.18, 0.34, ringDist);
-    albedo = mix(albedo, vec3(0.76, 0.52, 0.24), bronzeBand * 0.55);
+    float goldBand = 1.0 - smoothstep(0.22, 0.30, ringDist);
+    float goldInner = 1.0 - smoothstep(0.05, 0.09, ringDist);
+    float sigilR = abs(r - 7.0);
+    float sigil = (1.0 - smoothstep(0.10, 0.16, sigilR)) +
+      (1.0 - smoothstep(0.06, 0.10, abs(r - 5.6 - 0.5 * cos(ang * 7.0)))) * step(r, 7.2);
+    vec3 gold = vec3(0.98, 0.66, 0.22);
+    albedo = mix(albedo, gold * (0.85 + 0.15 * slabId), clamp(goldBand + sigil * 0.85, 0.0, 1.0) * (1.0 - slopeMask));
+    albedo = mix(albedo, gold * 1.25, goldInner * 0.6);
+    extraEmissive += vec3(1.0, 0.42, 0.10) * sigil * 0.16;
 
-    // Glowing molten volcanic fissures strictly hugging the outer cliff abyss edge!
+    // Glowing molten fissures strictly hugging the outer abyss edge
     float chasmMask = smoothstep(uArenaRadius - 2.4, uArenaRadius + 0.6, r);
-    float crackNoise = fbm2(vWorldPos.xz * 0.24 + vec2(uTime * 0.05, -uTime * 0.04));
+    float crackNoise = fbm2(wp * 0.24 + vec2(uTime * 0.05, -uTime * 0.04));
     float magmaVeins = smoothstep(0.46, 0.70, crackNoise) * chasmMask;
     extraEmissive += vec3(1.30, 0.28, 0.06) * (chasmMask * 0.24 + magmaVeins * 0.72);
   } else if (uBiomeMode > 0.5 && uBiomeMode < 1.5) {
-    // DESERT: Clean warm sunlit smooth sand dunes with gentle organic wind-blown contours!
-    float warp = fbm2(vWorldPos.xz * 0.048) * 5.2;
+    // DESERT: warm wind-carved dunes with crisp ripple bands that follow the dune flow
+    float warp = fbm2(wp * 0.048) * 5.2;
     float duneFlow = sin((vWorldPos.x * 0.17 + vWorldPos.z * 0.11) + warp) * 0.5 + 0.5;
-    float fineRipple = sin((vWorldPos.x * 0.62 - vWorldPos.z * 0.38) + warp * 1.2) * 0.5 + 0.5;
-    float sandSculpt = mix(0.90, 1.08, duneFlow * 0.72 + fineRipple * 0.28);
+    float ripplePhase = (vWorldPos.x * 0.92 - vWorldPos.z * 0.55) + warp * 2.1;
+    float ripple = smoothstep(0.55, 0.85, sin(ripplePhase) * 0.5 + 0.5);
+    float rippleFade = 1.0 - smoothstep(18.0, 46.0, length(cameraPosition.xz - wp));
+    float sandSculpt = mix(0.90, 1.08, duneFlow) * (1.0 - ripple * 0.07 * rippleFade);
     albedo *= mix(sandSculpt, 1.0, slopeMask);
   } else if (uBiomeMode > 1.5 && uBiomeMode < 2.5) {
-    // GRAVEYARD: Weathered dark gothic cemetery flagstones with inked mortar seams & twilight grass
-    vec2 cell = abs(fract((vWorldPos.xz + 10.0) / 20.0) - 0.5) * 20.0;
-    float isAvenue = 1.0 - smoothstep(2.05, 2.65, min(cell.x, cell.y));
-    float curbEdge = (1.0 - smoothstep(0.08, 0.24, min(abs(cell.x - 2.35), abs(cell.y - 2.35)))) * (1.0 - slopeMask);
-
-    vec2 pUv = vWorldPos.xz * 0.52;
-    pUv.x += floor(pUv.y) * 0.5;
-    vec2 paver = abs(fract(pUv) - 0.5);
-    float mortarCrack = smoothstep(0.42, 0.48, max(paver.x, paver.y));
-    float stoneTint = 0.88 + 0.20 * hash21(floor(pUv));
-    vec3 gothicFlagstone = vec3(0.32, 0.33, 0.44) * stoneTint * (1.0 - mortarCrack * 0.48);
-
-    albedo = mix(albedo, gothicFlagstone, isAvenue * (1.0 - slopeMask) * 0.80);
-    albedo *= (1.0 - curbEdge * 0.30);
+    // GRAVEYARD: haunted cobblestone avenues with mossy grave-earth between the plots
+    vec2 cell = abs(fract((wp + 10.0) / 20.0) - 0.5) * 20.0;
+    float laneD = min(cell.x, cell.y);
+    float isAvenue = (1.0 - smoothstep(2.15, 2.45, laneD)) * (1.0 - slopeMask);
+    float curbEdge = (1.0 - smoothstep(0.10, 0.26, abs(laneD - 2.32))) * (1.0 - slopeMask);
+    vec3 cobble = vec3(1.0);
+    if (uHasCliffMap > 0.5) {
+      cobble = sampleCrisp(uCliffMap, wp / 3.2, uCliffSize, uCliffAvg) / max(luma(uCliffAvg), 0.08);
+    }
+    float laneWear = 0.86 + 0.24 * fbm2(wp * 0.21);
+    vec3 cobbleCol = vec3(0.092, 0.088, 0.135) * cobble * laneWear;
+    albedo = mix(albedo, cobbleCol, isAvenue * 0.92);
+    albedo *= (1.0 - curbEdge * 0.42);
   } else {
-    // FOREST: Authentic Valheim/PS1 earthy olive-moss grass with organic biome-tinted forest loam patches!
-    float dirtNoise = fbm2(vWorldPos.xz * 0.068 + vec2(3.4, -2.1));
-    float spawnClearing = 1.0 - smoothstep(2.4, 7.0, length(vWorldPos.xz) + (dirtNoise - 0.5) * 3.8);
-    float dirtPatches = smoothstep(0.66, 0.82, dirtNoise) * 0.62;
-    float dirtMask = clamp(max(spawnClearing * 0.42, dirtPatches), 0.0, 0.68) * (1.0 - slopeMask);
+    // FOREST: emerald turf with organic loam clearings and mossy creases at cliff lips
+    float dirtNoise = fbm2(wp * 0.068 + vec2(3.4, -2.1));
+    float spawnClearing = 1.0 - smoothstep(2.4, 7.0, length(wp) + (dirtNoise - 0.5) * 3.8);
+    float dirtPatches = smoothstep(0.68, 0.80, dirtNoise) * 0.70;
+    float dirtMask = clamp(max(spawnClearing * 0.46, dirtPatches), 0.0, 0.72) * (1.0 - slopeMask);
+    // Crisp pixel boundary between grass & loam (pixel-art charm, no blurry blend)
+    float dirtEdge = step(0.5, dirtMask + (groundTex.g - groundTex.r) * 0.35 - 0.12);
+    vec3 biomeLoam = vec3(0.42, 0.29, 0.16) * mix(vec3(1.0), vTintColor * 1.55, 0.40) * (0.82 + 0.30 * luma(detail));
+    albedo = mix(albedo, biomeLoam, max(dirtEdge * 0.85, dirtMask * 0.35));
 
-    // Rich dark earthy forest loam tinted by biome vertex palette (warm mud in T1, cool dark soil in T2 twilight!)
-    vec3 biomeLoam = vec3(0.36, 0.25, 0.14) * mix(vec3(1.0), vTintColor * 1.55, 0.52) * (0.85 + 0.26 * detailTex.g);
-    albedo = mix(albedo, biomeLoam, dirtMask * 0.72);
-
-    // Crisp subtle mossy cliff overhang lip where vertical stone walls meet grass hills
     float cliffEdge = smoothstep(0.24, 0.42, 1.0 - clamp(N.y, 0.0, 1.0)) * (1.0 - slopeMask);
     float cliffCrease = smoothstep(0.34, 0.46, 1.0 - clamp(N.y, 0.0, 1.0)) * (1.0 - smoothstep(0.46, 0.62, 1.0 - clamp(N.y, 0.0, 1.0)));
     albedo = mix(albedo, albedo * 1.08, cliffEdge * 0.35);
-    albedo *= (1.0 - cliffCrease * 0.24);
+    albedo *= (1.0 - cliffCrease * 0.26);
   }
 
-  // Natural Valheim/PS1 stepped cel terrain lighting (crisp readable shadows, zero muddy artifacts)
+  // ---- Punchy cel/Gooch terrain lighting with real cast shadows ----
   float ndl = dot(N, L);
-  float halfLambert = ndl * 0.5 + 0.5;
-  float cel;
-  if (uCelBands < 2.5) {
-    cel = smoothstep(0.42, 0.52, halfLambert);
-  } else {
-    float band1 = smoothstep(0.28, 0.40, halfLambert) * 0.50;
-    float band2 = smoothstep(0.60, 0.72, halfLambert) * 0.50;
-    cel = band1 + band2;
-  }
+  float sunVis = sampleSunShadow(vWorldPos);
+  float cel = mkCelLightBand(ndl, uCelBands) * smoothstep(0.28, 0.62, sunVis);
+  vec3 litColor = mkGoochCel(albedo, cel, uSunColor, uHighlightTint, uAmbientColor, uShadowTint);
 
-  vec3 coolShadow = albedo * uShadowTint * (0.64 + 0.32 * uAmbientColor);
-  vec3 midTone = albedo * mix(uAmbientColor, uSunColor, 0.46) * 1.05;
-  vec3 warmLit = albedo * mix(uSunColor, uHighlightTint, 0.42) * 1.15;
-  vec3 litColor = cel < 0.5
-    ? mix(coolShadow, midTone, cel * 2.0)
-    : mix(midTone, warmLit, (cel - 0.5) * 2.0);
-
-  // Subtle hemisphere bounce
   float hemiFactor = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-  litColor += mix(uGroundTint, uSkyTint, hemiFactor) * albedo * 0.12;
+  litColor += mix(uGroundTint, uSkyTint, hemiFactor) * albedo * 0.10;
 
-  // Real-time dynamic point-light pools (lamps, shrines, fireballs, boss cores!)
   litColor += evalDynamicPointLights(vWorldPos, N, albedo);
 
-  // Subtle hillcrest ridge sheen (weighted off flat ground)
+  // Hillcrest ridge sheen (weighted off flat ground)
   float ndv = clamp(dot(N, V), 0.0, 1.0);
   float fresnel = pow(1.0 - ndv, 4.0);
-  float ridgeGate = mix(0.10, 0.85, slopeMask);
-  float rimStep = smoothstep(0.54, 0.68, fresnel * (smoothstep(-0.2, 0.5, ndl) * 0.7 + 0.3)) * ridgeGate;
+  float ridgeGate = mix(0.08, 0.85, slopeMask);
+  float rimStep = smoothstep(0.54, 0.66, fresnel * (smoothstep(-0.2, 0.5, ndl) * 0.7 + 0.3)) * ridgeGate;
   litColor += uRimColor * rimStep * (uRimStrength * 0.65);
 
-  // Emissive (Floor-is-Lava, outer chasm magma)
   litColor += uEmissive * uEmissiveIntensity + extraEmissive;
 
   gl_FragColor = vec4(litColor, 1.0);
@@ -722,15 +889,44 @@ void main() {
 }
 `;
 
+function textureSize(tex: THREE.Texture | null): THREE.Vector2 {
+  const img = tex?.image as { width?: number; height?: number } | undefined;
+  return new THREE.Vector2(img?.width || 64, img?.height || 64);
+}
+
+/** Refresh terrain texture uniforms (texture, size, average) after a custom pack swap. */
+export function setMkTerrainTextures(
+  mat: THREE.ShaderMaterial,
+  groundMap: THREE.Texture | null,
+  cliffMap: THREE.Texture | null,
+): void {
+  const u = mat.uniforms;
+  if (u.uMap) u.uMap.value = groundMap;
+  if (u.uHasMap) u.uHasMap.value = groundMap ? 1.0 : 0.0;
+  if (u.uCliffMap) u.uCliffMap.value = cliffMap;
+  if (u.uHasCliffMap) u.uHasCliffMap.value = cliffMap ? 1.0 : 0.0;
+  if (u.uMapAvg) computeTextureAverage(groundMap, u.uMapAvg.value as THREE.Color);
+  if (u.uCliffAvg) computeTextureAverage(cliffMap, u.uCliffAvg.value as THREE.Color);
+  if (u.uMapSize) (u.uMapSize.value as THREE.Vector2).copy(textureSize(groundMap));
+  if (u.uCliffSize) (u.uCliffSize.value as THREE.Vector2).copy(textureSize(cliffMap));
+}
+
 export function createMkTerrainMaterial(options: MkTerrainMaterialOptions): THREE.ShaderMaterial {
   const rimColor = new THREE.Color(options.rimColor ?? 0xb8f2ff);
   const uniforms: Record<string, THREE.IUniform> = {
     ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+    ...createLightUniforms(),
     uBaseColor: { value: new THREE.Color(0xffffff) },
     uMap: { value: options.groundMap ?? null },
     uHasMap: { value: options.groundMap ? 1.0 : 0.0 },
     uCliffMap: { value: options.cliffMap ?? null },
     uHasCliffMap: { value: options.cliffMap ? 1.0 : 0.0 },
+    uMapAvg: { value: computeTextureAverage(options.groundMap) },
+    uCliffAvg: { value: computeTextureAverage(options.cliffMap) },
+    uMapSize: { value: textureSize(options.groundMap) },
+    uCliffSize: { value: textureSize(options.cliffMap) },
+    uGroundTile: { value: options.groundTileMeters ?? 6.0 },
+    uCliffTile: { value: options.cliffTileMeters ?? 6.5 },
     uBiomeMode: { value: options.biomeMode ?? 0 },
     uArenaRadius: { value: options.arenaRadius ?? 110 },
     uSunDir: SHARED_TOON_UNIFORMS.uSunDir,
@@ -755,6 +951,7 @@ export function createMkTerrainMaterial(options: MkTerrainMaterialOptions): THRE
     vertexShader: MK_TERRAIN_VERTEX_SHADER,
     fragmentShader: MK_TERRAIN_FRAGMENT_SHADER,
     fog: true,
+    lights: true,
     vertexColors: true,
   });
 }
@@ -1181,6 +1378,8 @@ const OUTLINE_VERTEX_SHADER = /* glsl */ `
 uniform float uThickness;
 uniform float uGlobalThickness;
 uniform float uOutlineEnabled;
+uniform vec2 uInvViewport;
+uniform float uOutlinePxScale;
 
 void main() {
   #ifdef USE_INSTANCING
@@ -1194,18 +1393,30 @@ void main() {
   vec4 worldPos = worldMat * vec4(position, 1.0);
   vec3 worldNormal = normalize(normalMat * normal);
 
-  float camDist = length(cameraPosition - worldPos.xyz);
-
-  // Crisp PS1/low-poly consistent black ink outline weight
-  float distScale = clamp(0.42 + camDist * 0.032, 0.46, 1.55);
-  float farFade = 1.0 - smoothstep(88.0, 156.0, camDist);
-  float finalExtrude = uThickness * uGlobalThickness * distScale * farFade * uOutlineEnabled;
-
-  worldPos.xyz += worldNormal * finalExtrude;
-
   vec4 mvPosition = viewMatrix * worldPos;
+  float viewDepth = max(-mvPosition.z, 0.05);
+
+  // Screen-consistent ink weight: thickness param (authored ~0.03-0.09) maps to ~1.6-4.5 px at 720p,
+  // tapering gently past 40 m and fading out entirely in deep fog. Close-up props never become slabs.
+  float px = clamp(uThickness / 0.048, 0.55, 2.2) * 2.15 * uOutlinePxScale * uGlobalThickness;
+  px *= mix(1.0, 0.55, smoothstep(40.0, 110.0, viewDepth));
+  px *= 1.0 - smoothstep(110.0, 160.0, viewDepth);
+  // Very near the lens, don't let hull extrusion exceed a small world-space cap (avoids ballooning).
+  float worldCap = uThickness * 2.5;
+
   mvPosition.z -= 0.004 * uOutlineEnabled;
-  gl_Position = projectionMatrix * mvPosition;
+  vec4 clipPos = projectionMatrix * mvPosition;
+  vec3 viewN = normalize(mat3(viewMatrix) * worldNormal);
+  vec2 clipN = vec2(viewN.x * projectionMatrix[0][0], viewN.y * projectionMatrix[1][1]);
+  float clipLen = max(length(clipN), 1e-4);
+  vec2 dirNdc = clipN / clipLen * min(1.0, length(viewN.xy) * 1.6);
+  // NDC offset for px pixels, capped to the world-space thickness budget at this depth
+  vec2 ndcOffset = dirNdc * px * 2.0 * uInvViewport;
+  float maxNdc = worldCap * clipLen / viewDepth;
+  float offLen = length(ndcOffset);
+  if (offLen > maxNdc && offLen > 1e-6) ndcOffset *= maxNdc / offLen;
+  clipPos.xy += ndcOffset * clipPos.w * uOutlineEnabled;
+  gl_Position = clipPos;
 
   #include <fog_vertex>
 }
@@ -1245,6 +1456,8 @@ export function createOutlineMaterial(
       uGlobalThickness: SHARED_OUTLINE_UNIFORMS.uGlobalThickness,
       uOutlineEnabled: SHARED_OUTLINE_UNIFORMS.uOutlineEnabled,
       uBiomeInkTint: SHARED_OUTLINE_UNIFORMS.uBiomeInkTint,
+      uInvViewport: SHARED_OUTLINE_UNIFORMS.uInvViewport,
+      uOutlinePxScale: SHARED_OUTLINE_UNIFORMS.uOutlinePxScale,
       uOutlineColor: { value: outlineColor },
     },
     vertexShader: OUTLINE_VERTEX_SHADER,

@@ -17,6 +17,8 @@
 import * as THREE from 'three';
 import {
   DARKNESS_LAMP_CHARGE_DURATION_SEC,
+  type AreaEffectState,
+  type MapId,
   type CameraMode,
   type CharacterId,
   type EnemyState,
@@ -27,17 +29,28 @@ import {
   type SimState,
 } from '../contracts/index';
 import type { AssetRegistry } from '../assets/AssetRegistry';
-import type { ArticulatedBossRig, CharacterRig } from '../assets/ProceduralLowPolyPack';
+import {
+  mergeColoredParts,
+  type ArticulatedBossRig,
+  type CharacterRig,
+  type ColoredPartSpec,
+} from '../assets/ProceduralLowPolyPack';
 import {
   createEnergyBeamMaterial,
   createMkToonMaterial,
   createOutlineMaterial,
-  createRuneDiscMaterial,
   createSlashArcMaterial,
+  createSmoothOutlineGeometry,
   getSoftContactShadowTexture,
   setMkToonHitFlash,
   setMkToonTexture,
 } from './toonShader';
+import {
+  createChargeRingMaterial,
+  createCrystalShardMaterial,
+  createHazardTelegraphMaterial,
+  createTetherBeamMaterial,
+} from './CombatFxShaders';
 import { createCalligraphicSlashGeometry } from '../assets/SculptedMeshes';
 
 const ENEMY_ARCHETYPES = [
@@ -133,14 +146,12 @@ interface AreaEffectVisualSlot {
   column: THREE.Mesh;
   coreMesh: THREE.Mesh;
   accretionRing: THREE.Mesh;
-  spikes: THREE.Group;
   slashMesh: THREE.Mesh;
   ringMat: THREE.ShaderMaterial;
   discMat: THREE.ShaderMaterial;
   colMat: THREE.ShaderMaterial;
   coreMat: THREE.ShaderMaterial;
   accretionMat: THREE.ShaderMaterial;
-  spikeMat: THREE.ShaderMaterial;
   slashMat: THREE.ShaderMaterial;
 }
 
@@ -155,22 +166,22 @@ interface InteractableSlot {
   outlineMat: THREE.ShaderMaterial;
 }
 
+/** Single rune charge-ring disc (shrines & crypt pressure plates). */
 interface ShrineRingSlot {
   group: THREE.Group;
-  outerRing: THREE.Mesh;
-  fillDisc: THREE.Mesh;
-  outerMat: THREE.ShaderMaterial;
-  fillMat: THREE.ShaderMaterial;
+  disc: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
 }
 
 interface PylonVisualSlot {
   group: THREE.Group;
   pillarMesh: THREE.Mesh;
   pillarMat: THREE.ShaderMaterial;
-  outerRing: THREE.Mesh;
-  fillDisc: THREE.Mesh;
-  outerMat: THREE.ShaderMaterial;
-  fillMat: THREE.ShaderMaterial;
+  /** State-colored crystal + obelisk rune bands (pure glow, per-slot material) */
+  crystalMesh: THREE.Mesh;
+  crystalMat: THREE.ShaderMaterial;
+  ringDisc: THREE.Mesh;
+  ringMat: THREE.ShaderMaterial;
   beamMesh: THREE.Mesh;
   beamMat: THREE.ShaderMaterial;
   holoGroup: THREE.Group;
@@ -183,13 +194,31 @@ interface DarknessLampVisualSlot {
   postMat: THREE.ShaderMaterial;
   flameMesh: THREE.Mesh;
   flameMat: THREE.ShaderMaterial;
-  outerRing: THREE.Mesh;
-  fillDisc: THREE.Mesh;
-  outerMat: THREE.ShaderMaterial;
-  fillMat: THREE.ShaderMaterial;
+  ringDisc: THREE.Mesh;
+  ringMat: THREE.ShaderMaterial;
   lightCone: THREE.Mesh;
   coneMat: THREE.ShaderMaterial;
 }
+
+/** Instanced enemy-hazard pools: 1 telegraph decal draw + crystal rupture shards (+outline) per style. */
+interface HazardFxPools {
+  decal: THREE.InstancedMesh;
+  decalParams: THREE.InstancedBufferAttribute;
+  decalMat: THREE.ShaderMaterial;
+  shard: THREE.InstancedMesh;
+  shardOutline: THREE.InstancedMesh;
+  shardMat: THREE.ShaderMaterial;
+  iceShard: THREE.InstancedMesh;
+  iceShardOutline: THREE.InstancedMesh;
+  iceShardMat: THREE.ShaderMaterial;
+  shardOutlineMat: THREE.ShaderMaterial;
+  geometries: THREE.BufferGeometry[];
+  decalCount: number;
+  shardCount: number;
+  iceCount: number;
+}
+
+const SHARD_CLUSTER_HEIGHT = 1.9;
 
 function lerpAngle(a: number, b: number, t: number): number {
   let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -231,6 +260,7 @@ export class EntityInstancer {
   // Pooled Area Effects
   private readonly areaSlots: AreaEffectVisualSlot[] = [];
   private readonly areaGeometries: THREE.BufferGeometry[] = [];
+  private hazardFx!: HazardFxPools;
 
   // Interactable slots (Map for O(1) lookup + flat array for ZERO-alloc iteration!)
   private readonly interactableSlots = new Map<number, InteractableSlot>();
@@ -296,7 +326,7 @@ export class EntityInstancer {
     this.entityShadowMat = new THREE.MeshBasicMaterial({
       map: getSoftContactShadowTexture(),
       transparent: true,
-      opacity: 0.66,
+      opacity: 0.55,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1,
@@ -377,6 +407,8 @@ export class EntityInstancer {
       outline.visible = false;
       main.frustumCulled = false;
       outline.frustumCulled = false;
+      main.castShadow = true;
+      main.receiveShadow = true;
       main.setColorAt(0, white);
 
       this.rootGroup.add(main, outline);
@@ -465,26 +497,29 @@ export class EntityInstancer {
     const coreGeo = new THREE.IcosahedronGeometry(0.45, 0);
     const accretionGeo = new THREE.TorusGeometry(0.85, 0.12, 5, 16);
     accretionGeo.rotateX(Math.PI * 0.5);
-    const spikeGeo = new THREE.ConeGeometry(0.24, 1.7, 5);
-    spikeGeo.translate(0, 0.85, 0);
     const slashGeo = createCalligraphicSlashGeometry(0.42, 1.05, Math.PI * 1.18, 20);
-    this.areaGeometries.push(ringGeo, discGeo, colGeo, coreGeo, accretionGeo, spikeGeo, slashGeo);
+    this.areaGeometries.push(ringGeo, discGeo, colGeo, coreGeo, accretionGeo, slashGeo);
+
+    this.initHazardFxPools();
 
     for (let i = 0; i < AREA_EFFECT_POOL_CAPACITY; i++) {
       const group = new THREE.Group();
       group.visible = false;
 
+      // Player nova crest: crisp normal-blended toon ring (no additive white-out)
       const ringMat = createMkToonMaterial({
         color: 0xffd84d,
         emissive: 0xffb703,
-        emissiveIntensity: 1.35,
+        emissiveIntensity: 0.55,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.62,
         side: THREE.DoubleSide,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
       });
-      const discMat = createRuneDiscMaterial(0xffd84d, 0.78);
+      // Player aura / pool magic circle: rune ring shader (normal blending, full fill)
+      const discMat = createChargeRingMaterial(0xffd84d, 0xffd84d, 0.5);
+      discMat.uniforms.uProgress!.value = 1.0;
+      discMat.uniforms.uActive!.value = 0.0;
       const colMat = createMkToonMaterial({
         color: 0x5cf7ff,
         emissive: 0x38f2ff,
@@ -504,17 +539,11 @@ export class EntityInstancer {
       const accretionMat = createMkToonMaterial({
         color: 0xc05eff,
         emissive: 0xb938ff,
-        emissiveIntensity: 1.45,
+        emissiveIntensity: 0.9,
         transparent: true,
-        opacity: 0.86,
+        opacity: 0.82,
         side: THREE.DoubleSide,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
-      const spikeMat = createMkToonMaterial({
-        color: 0x7a482b,
-        emissive: 0xff3b5c,
-        emissiveIntensity: 0.55,
       });
       const slashMat = createSlashArcMaterial(0x7df9ff, 0.96);
 
@@ -532,18 +561,7 @@ export class EntityInstancer {
       slashMesh.position.y = 0.65;
       slashMesh.visible = false;
 
-      const spikes = new THREE.Group();
-      spikes.visible = false;
-      for (let s = 0; s < 5; s++) {
-        const sp = new THREE.Mesh(spikeGeo, spikeMat);
-        const a = (s / 5) * Math.PI * 2;
-        const rad = s === 0 ? 0 : 0.48;
-        sp.position.set(Math.cos(a) * rad, 0, Math.sin(a) * rad);
-        sp.rotation.set(s % 2 === 0 ? 0.18 : -0.18, a, 0.15);
-        spikes.add(sp);
-      }
-
-      group.add(ring, disc, column, coreMesh, accretionRing, spikes, slashMesh);
+      group.add(ring, disc, column, coreMesh, accretionRing, slashMesh);
       this.rootGroup.add(group);
       this.areaSlots.push({
         group,
@@ -552,49 +570,135 @@ export class EntityInstancer {
         column,
         coreMesh,
         accretionRing,
-        spikes,
         slashMesh,
         ringMat,
         discMat,
         colMat,
         coreMat,
         accretionMat,
-        spikeMat,
         slashMat,
       });
     }
   }
 
+  /**
+   * Builds the jagged multi-shard rupture cluster (unit footprint radius ~1, height SHARD_CLUSTER_HEIGHT):
+   * a tall crystal core, a mid ring of tilted shards, an outer ring of low shards and rubble chunks.
+   * Vertex colors are light neutrals so instanceColor fully drives the biome tint.
+   */
+  private buildShardClusterGeometry(): THREE.BufferGeometry {
+    const parts: ColoredPartSpec[] = [];
+    const shard = (x: number, z: number, r: number, h: number, tiltX: number, tiltZ: number, yaw: number, color: number): void => {
+      const body = h * 0.66;
+      const tip = h - body;
+      // Faceted 5-sided prism + pointed cap, pivoting at the ground contact point
+      const prism = new THREE.CylinderGeometry(r * 0.82, r, body, 5);
+      prism.rotateY(yaw);
+      prism.translate(0, body * 0.5, 0);
+      const cap = new THREE.ConeGeometry(r * 0.82, tip, 5);
+      cap.rotateY(yaw);
+      cap.translate(0, body + tip * 0.5, 0);
+      parts.push({ geo: prism, color, pos: [x, -0.05, z], rot: [tiltX, 0, tiltZ] });
+      parts.push({ geo: cap, color, pos: [x, -0.05, z], rot: [tiltX, 0, tiltZ] });
+    };
+    shard(0, 0, 0.22, SHARD_CLUSTER_HEIGHT, 0.05, 0.3, -0.06, 0xe8e2f0);
+    shard(0.12, -0.1, 0.13, 1.25, 0.32, 0.4, 0.28, 0xd6cfe0);
+    const mid = 5;
+    for (let k = 0; k < mid; k++) {
+      const a = (k / mid) * Math.PI * 2 + 0.3;
+      const rr = 0.42 + (k % 2) * 0.08;
+      const h = 0.95 + ((k * 37) % 5) * 0.12;
+      shard(Math.sin(a) * rr, Math.cos(a) * rr, 0.15, h, Math.cos(a) * 0.42, k * 1.3, -Math.sin(a) * 0.42, k % 2 === 0 ? 0xdcd5e6 : 0xc9c2d4);
+    }
+    const outer = 7;
+    for (let k = 0; k < outer; k++) {
+      const a = (k / outer) * Math.PI * 2 + 0.9;
+      const rr = 0.78 + (k % 3) * 0.06;
+      const h = 0.45 + ((k * 53) % 4) * 0.1;
+      shard(Math.sin(a) * rr, Math.cos(a) * rr, 0.11, h, Math.cos(a) * 0.62, k * 2.1, -Math.sin(a) * 0.62, 0xd2cbdc);
+    }
+    for (let k = 0; k < 5; k++) {
+      const a = (k / 5) * Math.PI * 2 + 0.5;
+      parts.push({
+        geo: new THREE.DodecahedronGeometry(0.11 + (k % 2) * 0.04, 0),
+        color: 0x8f8898,
+        pos: [Math.sin(a) * 0.62, 0.02, Math.cos(a) * 0.62],
+        rot: [k, k * 0.7, 0],
+        scale: [1.2, 0.6, 1.0],
+      });
+    }
+    return mergeColoredParts(parts);
+  }
+
+  private initHazardFxPools(): void {
+    const cap = AREA_EFFECT_POOL_CAPACITY;
+    const decalGeo = new THREE.CircleGeometry(1.0, 48);
+    decalGeo.rotateX(-Math.PI * 0.5);
+    const decalParams = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
+    decalParams.setUsage(THREE.DynamicDrawUsage);
+    decalGeo.setAttribute('aParams', decalParams);
+    const decalMat = createHazardTelegraphMaterial();
+    const decal = new THREE.InstancedMesh(decalGeo, decalMat, cap);
+    decal.count = 0;
+    decal.visible = false;
+    decal.frustumCulled = false;
+    decal.renderOrder = 2;
+    decal.setColorAt(0, new THREE.Color(0xff3a1a));
+
+    const shardGeo = this.buildShardClusterGeometry();
+    const shardOutGeo = createSmoothOutlineGeometry(shardGeo);
+    const shardMat = createCrystalShardMaterial(0xff5a1a, 1.35, SHARD_CLUSTER_HEIGHT);
+    const iceShardMat = createCrystalShardMaterial(0x6af2ff, 0.9, SHARD_CLUSTER_HEIGHT);
+    const shardOutlineMat = createOutlineMaterial(0.045, 0x0b0812);
+    const mkShardPool = (mat: THREE.ShaderMaterial): [THREE.InstancedMesh, THREE.InstancedMesh] => {
+      const main = new THREE.InstancedMesh(shardGeo, mat, cap);
+      const out = new THREE.InstancedMesh(shardOutGeo, shardOutlineMat, cap);
+      main.count = 0;
+      out.count = 0;
+      main.visible = false;
+      out.visible = false;
+      main.frustumCulled = false;
+      out.frustumCulled = false;
+      main.castShadow = true;
+      main.setColorAt(0, new THREE.Color(0xffffff));
+      return [main, out];
+    };
+    const [shard, shardOutline] = mkShardPool(shardMat);
+    const [iceShard, iceShardOutline] = mkShardPool(iceShardMat);
+    this.rootGroup.add(decal, shard, shardOutline, iceShard, iceShardOutline);
+    this.hazardFx = {
+      decal,
+      decalParams,
+      decalMat,
+      shard,
+      shardOutline,
+      shardMat,
+      iceShard,
+      iceShardOutline,
+      iceShardMat,
+      shardOutlineMat,
+      geometries: [decalGeo, shardGeo, shardOutGeo],
+      decalCount: 0,
+      shardCount: 0,
+      iceCount: 0,
+    };
+  }
+
   private initShrineRingPool(): void {
-    const outerGeo = new THREE.RingGeometry(0.92, 1.0, 32);
-    outerGeo.rotateX(-Math.PI * 0.5);
-    const fillGeo = new THREE.CircleGeometry(0.94, 32);
-    fillGeo.rotateX(-Math.PI * 0.5);
-    this.shrineRingGeometries.push(outerGeo, fillGeo);
+    const discGeo = new THREE.CircleGeometry(1.0, 48);
+    discGeo.rotateX(-Math.PI * 0.5);
+    this.shrineRingGeometries.push(discGeo);
 
     for (let i = 0; i < SHRINE_RING_POOL_CAPACITY; i++) {
       const group = new THREE.Group();
       group.visible = false;
-
-      const outerMat = createMkToonMaterial({
-        color: 0x4df5ff,
-        emissive: 0x38e8ff,
-        emissiveIntensity: 1.05,
-        transparent: true,
-        opacity: 0.85,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const fillMat = createRuneDiscMaterial(0x4df5ff, 0.72);
-
-      const outerRing = new THREE.Mesh(outerGeo, outerMat);
-      outerRing.position.y = 0.14;
-      const fillDisc = new THREE.Mesh(fillGeo, fillMat);
-      fillDisc.position.y = 0.1;
-
-      group.add(outerRing, fillDisc);
+      const mat = createChargeRingMaterial(0x4df5ff, 0xffe066, 0.9);
+      const disc = new THREE.Mesh(discGeo, mat);
+      disc.position.y = 0.08;
+      disc.renderOrder = 2;
+      group.add(disc);
       this.rootGroup.add(group);
-      this.shrineRings.push({ group, outerRing, fillDisc, outerMat, fillMat });
+      this.shrineRings.push({ group, disc, mat });
     }
   }
 
@@ -651,16 +755,34 @@ export class EntityInstancer {
    */
   private initPylonPool(): void {
     const pair = this.assets.builtIn.getInteractableGeometryPair('BossPylon', 'normal', false);
-    const outerGeo = new THREE.RingGeometry(0.9, 1.0, 32);
-    outerGeo.rotateX(-Math.PI * 0.5);
-    const fillGeo = new THREE.CircleGeometry(0.92, 32);
-    fillGeo.rotateX(-Math.PI * 0.5);
-    const beamGeo = new THREE.CylinderGeometry(0.24, 0.24, 1.0, 7, 1, true);
+    const ringGeo = new THREE.CircleGeometry(1.0, 48);
+    ringGeo.rotateX(-Math.PI * 0.5);
+    const beamGeo = new THREE.CylinderGeometry(1.0, 1.0, 1.0, 8, 1, true);
     const holoBladeGeo = new THREE.OctahedronGeometry(0.55, 0);
     holoBladeGeo.scale(0.55, 1.85, 0.55);
     const holoRingGeo = new THREE.TorusGeometry(0.92, 0.08, 5, 12);
     const holoGuardGeo = new THREE.BoxGeometry(1.15, 0.16, 0.16);
-    this.pylonGeometries.push(outerGeo, fillGeo, beamGeo, holoBladeGeo, holoRingGeo, holoGuardGeo);
+    // Crystal + obelisk rune bands (matches the BossPylon obelisk dims in getInteractableGeometryPair)
+    const crystalParts: ColoredPartSpec[] = [
+      { geo: new THREE.OctahedronGeometry(0.6, 0), color: 0xffffff, pos: [0, 6.3, 0], rot: [0, 0.4, 0], scale: [0.72, 1.6, 0.72] },
+      { geo: new THREE.OctahedronGeometry(0.16, 0), color: 0xffffff, pos: [0.62, 6.6, 0.2], scale: [0.6, 1.5, 0.6] },
+      { geo: new THREE.OctahedronGeometry(0.13, 0), color: 0xffffff, pos: [-0.55, 6.0, -0.3], scale: [0.6, 1.5, 0.6] },
+    ];
+    for (let f = 0; f < 4; f++) {
+      const a = f * Math.PI * 0.5;
+      const sa = Math.sin(a);
+      const ca = Math.cos(a);
+      const d1 = 0.475;
+      const d2 = 0.55;
+      crystalParts.push(
+        { geo: new THREE.BoxGeometry(0.08, 1.15, 0.04), color: 0xffffff, pos: [sa * d1, 3.45, ca * d1], rot: [0, a, 0] },
+        { geo: new THREE.BoxGeometry(0.26, 0.06, 0.04), color: 0xffffff, pos: [sa * (d1 + 0.01), 3.0, ca * (d1 + 0.01)], rot: [0, a, 0] },
+        { geo: new THREE.OctahedronGeometry(0.08, 0), color: 0xffffff, pos: [sa * (d1 - 0.03), 4.25, ca * (d1 - 0.03)], rot: [0, a, 0], scale: [1, 1.4, 0.5] },
+        { geo: new THREE.BoxGeometry(0.07, 0.55, 0.04), color: 0xffffff, pos: [sa * d2, 1.75, ca * d2], rot: [0, a, 0] },
+      );
+    }
+    const crystalGeo = mergeColoredParts(crystalParts);
+    this.pylonGeometries.push(ringGeo, beamGeo, holoBladeGeo, holoRingGeo, holoGuardGeo, crystalGeo);
 
     const sharedOutMat = createOutlineMaterial(pair.outlineThickness, 0x0b0d14);
     this.pylonExtraMaterials.push(sharedOutMat);
@@ -674,36 +796,33 @@ export class EntityInstancer {
         map: this.assets.getTexture(pair.textureKey),
         mapStrength: 0.5,
         vertexColors: true,
-        emissive: 0xc91e94,
-        emissiveIntensity: 0.45,
-        rimStrength: 0.48,
+        emissive: 0x1a0612,
+        emissiveIntensity: 0.2,
+        rimStrength: 0.45,
         rimColor: 0xffc83b,
+        gloss: 0.4,
       });
       const pillarMesh = new THREE.Mesh(pair.geometry, pillarMat);
+      pillarMesh.castShadow = true;
+      pillarMesh.receiveShadow = true;
       pillarMesh.add(new THREE.Mesh(pair.outlineGeometry, sharedOutMat));
 
-      const outerMat = createMkToonMaterial({
-        color: 0xff2ec4,
-        emissive: 0xff2644,
+      const crystalMat = createMkToonMaterial({
+        color: 0xff2a55,
+        vertexColors: true,
+        emissive: 0xff2a55,
         emissiveIntensity: 1.1,
-        transparent: true,
-        opacity: 0.88,
-        side: THREE.DoubleSide,
-        depthWrite: false,
+        rimStrength: 0.7,
+        rimColor: 0xffffff,
+        gloss: 0.6,
       });
-      const fillMat = createMkToonMaterial({
-        color: 0xffd23f,
-        emissive: 0xffae19,
-        emissiveIntensity: 0.85,
-        transparent: true,
-        opacity: 0.34,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const outerRing = new THREE.Mesh(outerGeo, outerMat);
-      outerRing.position.y = 0.16;
-      const fillDisc = new THREE.Mesh(fillGeo, fillMat);
-      fillDisc.position.y = 0.12;
+      const crystalMesh = new THREE.Mesh(crystalGeo, crystalMat);
+      pillarMesh.add(crystalMesh);
+
+      const ringMat = createChargeRingMaterial(0xff2a55, 0xffd23f, 0.9);
+      const ringDisc = new THREE.Mesh(ringGeo, ringMat);
+      ringDisc.position.y = 0.1;
+      ringDisc.renderOrder = 2;
 
       // Spinning stolen-weapon hologram assembly above pylon crystal!
       const holoMat = createMkToonMaterial({
@@ -725,24 +844,25 @@ export class EntityInstancer {
       holoRing.rotation.x = Math.PI * 0.35;
       holoGroup.add(holoBlade, holoGuard, holoRing);
 
-      group.add(pillarMesh, outerRing, fillDisc, holoGroup);
+      group.add(pillarMesh, ringDisc, holoGroup);
       this.rootGroup.add(group);
 
-      // Pulsing crimson energy tether beam in world space (pylon top -> FinalBoss core!)
-      const beamMat = createEnergyBeamMaterial(0xff2644, 0.85);
+      // Screen-consistent tether beam in world space (crystal -> FinalBoss core, or skyward when cleansed)
+      const beamMat = createTetherBeamMaterial(0xff2a55, 1.0, 0.16, 0.0034);
       const beamMesh = new THREE.Mesh(beamGeo, beamMat);
       beamMesh.visible = false;
       beamMesh.frustumCulled = false;
+      beamMesh.renderOrder = 3;
       this.rootGroup.add(beamMesh);
 
       this.pylonSlots.push({
         group,
         pillarMesh,
         pillarMat,
-        outerRing,
-        fillDisc,
-        outerMat,
-        fillMat,
+        crystalMesh,
+        crystalMat,
+        ringDisc,
+        ringMat,
         beamMesh,
         beamMat,
         holoGroup,
@@ -760,14 +880,13 @@ export class EntityInstancer {
    */
   private initDarknessLampPool(): void {
     const pair = this.assets.builtIn.getInteractableGeometryPair('DarknessLamp', 'normal', false);
-    const outerGeo = new THREE.RingGeometry(0.9, 1.0, 28);
-    outerGeo.rotateX(-Math.PI * 0.5);
-    const fillGeo = new THREE.CircleGeometry(0.96, 28);
-    fillGeo.rotateX(-Math.PI * 0.5);
-    const flameGeo = new THREE.OctahedronGeometry(0.32, 0);
+    const ringGeo = new THREE.CircleGeometry(1.0, 48);
+    ringGeo.rotateX(-Math.PI * 0.5);
+    const flameGeo = new THREE.OctahedronGeometry(0.3, 0);
+    flameGeo.scale(0.62, 1.2, 0.62);
     const coneGeo = new THREE.CylinderGeometry(0.45, 2.8, 3.6, 10, 1, true);
     coneGeo.translate(0, 1.8, 0);
-    this.lampGeometries.push(outerGeo, fillGeo, flameGeo, coneGeo);
+    this.lampGeometries.push(ringGeo, flameGeo, coneGeo);
 
     const sharedOutMat = createOutlineMaterial(pair.outlineThickness, 0x090714);
     this.lampExtraMaterials.push(sharedOutMat);
@@ -799,35 +918,17 @@ export class EntityInstancer {
       const flameMesh = new THREE.Mesh(flameGeo, flameMat);
       flameMesh.position.set(0, 3.12, 0.92);
 
-      const outerMat = createMkToonMaterial({
-        color: 0x7c6a99,
-        emissive: 0x6b4ea8,
-        emissiveIntensity: 0.7,
-        transparent: true,
-        opacity: 0.72,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const fillMat = createMkToonMaterial({
-        color: 0xffd23f,
-        emissive: 0xffae19,
-        emissiveIntensity: 1.0,
-        transparent: true,
-        opacity: 0.28,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
+      const ringMat = createChargeRingMaterial(0x7c6a99, 0xffd23f, 0.85);
       const coneMat = createEnergyBeamMaterial(0xffe066, 0.36);
 
-      const outerRing = new THREE.Mesh(outerGeo, outerMat);
-      outerRing.position.y = 0.14;
-      const fillDisc = new THREE.Mesh(fillGeo, fillMat);
-      fillDisc.position.y = 0.1;
+      const ringDisc = new THREE.Mesh(ringGeo, ringMat);
+      ringDisc.position.y = 0.08;
+      ringDisc.renderOrder = 2;
       const lightCone = new THREE.Mesh(coneGeo, coneMat);
       lightCone.position.set(0, 0.05, 0.45);
       lightCone.visible = false;
 
-      group.add(postMesh, flameMesh, outerRing, fillDisc, lightCone);
+      group.add(postMesh, flameMesh, ringDisc, lightCone);
       this.rootGroup.add(group);
 
       this.lampSlots.push({
@@ -835,10 +936,8 @@ export class EntityInstancer {
         postMat,
         flameMesh,
         flameMat,
-        outerRing,
-        fillDisc,
-        outerMat,
-        fillMat,
+        ringDisc,
+        ringMat,
         lightCone,
         coneMat,
       });
@@ -939,6 +1038,8 @@ export class EntityInstancer {
       this.playerRig.dispose();
     }
     this.playerRig = this.assets.builtIn.buildCharacterRig(characterId, skinId, hatId);
+    // Per-rig pose blend state (allocated once per rig build; mutated in place by syncPlayer).
+    this.playerRig.root.userData.heroPose = { phase: 0, run: 0, air: 0, slide: 0, rail: 0, lean: 0, land: 0, wasAir: 0 };
     this.playerRigChar = characterId;
     this.playerRigSkin = skinId;
     this.playerRigHat = hatId;
@@ -971,62 +1072,216 @@ export class EntityInstancer {
 
     const hSpeed = Math.hypot(p1.vel.x, p1.vel.z);
     const moving = hSpeed > 0.6;
-    const walkFreq = Math.min(18, 6.5 + hSpeed * 0.72);
-    const walkPhase = timeSec * walkFreq;
     const floatOffset =
       rig.hoverMode === 'float'
         ? 0.22 + Math.sin(timeSec * 3.4) * 0.08
         : rig.hoverMode === 'hoverboard'
-          ? 0.14 + Math.sin(timeSec * 5.2) * 0.06
+          ? Math.sin(timeSec * 5.2) * 0.05
           : 0;
 
-    if (p1.railId !== null) {
-      rig.bodyPivot.position.y = 0.08 + floatOffset + Math.sin(timeSec * 14) * 0.04;
-      rig.bodyPivot.rotation.set(-0.08, Math.PI * 0.35, Math.sin(timeSec * 9) * 0.14);
-      rig.bodyPivot.scale.set(1.0, 0.94, 1.0);
-      rig.leftArm.rotation.set(0, 0, 0.95 + Math.sin(timeSec * 9) * 0.18);
-      rig.rightArm.rotation.set(0, 0, -0.95 - Math.sin(timeSec * 9) * 0.18);
-      rig.leftLeg.rotation.set(0.15, 0, 0.12);
-      rig.rightLeg.rotation.set(-0.15, 0, -0.12);
-    } else if (p1.isSliding) {
-      rig.bodyPivot.position.y = -0.12 + floatOffset * 0.4;
-      rig.bodyPivot.rotation.set(-0.46, 0.22, -0.14);
-      rig.bodyPivot.scale.set(1.08, 0.64, 1.08);
-      rig.leftArm.rotation.set(-0.5, 0, 0.65);
-      rig.rightArm.rotation.set(-0.4, 0, -0.55);
-      rig.leftLeg.rotation.set(-0.7, 0, 0);
-      rig.rightLeg.rotation.set(0.4, 0, 0);
-    } else if (!p1.grounded) {
-      const stretch = 1.0 + Math.min(0.12, Math.abs(p1.vel.y) * 0.008);
-      rig.bodyPivot.position.y = 0.05 + floatOffset * 0.5;
-      rig.bodyPivot.rotation.set(Math.max(-0.28, Math.min(0.28, -p1.vel.y * 0.015)), 0, 0);
-      rig.bodyPivot.scale.set(1 / Math.sqrt(stretch), stretch, 1 / Math.sqrt(stretch));
-      rig.leftArm.rotation.set(-0.65, 0, 0.45);
-      rig.rightArm.rotation.set(-0.45, 0, -0.45);
-      rig.leftLeg.rotation.set(0.35, 0, 0);
-      rig.rightLeg.rotation.set(-0.25, 0, 0);
-    } else if (moving) {
-      const bob = rig.hoverMode !== 'none' ? floatOffset : Math.abs(Math.sin(walkPhase)) * 0.14;
-      const swing = rig.hoverMode === 'hoverboard' ? 0.18 : Math.sin(walkPhase) * Math.min(0.85, 0.35 + hSpeed * 0.045);
-      rig.bodyPivot.position.y = bob;
-      rig.bodyPivot.rotation.set(Math.min(0.22, hSpeed * 0.012), 0, Math.cos(walkPhase) * 0.06);
-      rig.bodyPivot.scale.set(1, 1, 1);
-      rig.leftArm.rotation.set(swing, 0, 0.14);
-      rig.rightArm.rotation.set(-swing, 0, -0.14);
-      rig.leftLeg.rotation.set(-swing * 1.05, 0, 0);
-      rig.rightLeg.rotation.set(swing * 1.05, 0, 0);
+    // ---- Smoothed pose weights (state lives on the rig, allocated once in ensurePlayerRig) ----
+    const ps = rig.root.userData.heroPose as {
+      phase: number;
+      run: number;
+      air: number;
+      slide: number;
+      rail: number;
+      lean: number;
+      land: number;
+      wasAir: number;
+    };
+    const fdt = Math.min(0.1, Math.max(0, dt));
+    const kPose = 1 - Math.exp(-fdt * 12);
+    const onRail = p1.railId !== null;
+    const sliding = !onRail && p1.isSliding;
+    const airborne = !onRail && !sliding && !p1.grounded;
+    ps.rail += ((onRail ? 1 : 0) - ps.rail) * kPose;
+    ps.slide += ((sliding ? 1 : 0) - ps.slide) * kPose;
+    ps.air += ((airborne ? 1 : 0) - ps.air) * (1 - Math.exp(-fdt * 16));
+    ps.run += (Math.min(1, hSpeed / 7) - ps.run) * (1 - Math.exp(-fdt * 8));
+    if (ps.wasAir > 0.5 && !airborne && p1.grounded) ps.land = 1;
+    ps.wasAir = airborne ? 1 : 0;
+    ps.land = Math.max(0, ps.land - fdt * 5);
+    // Integrated gait phase (no phase pops when speed changes)
+    ps.phase += fdt * Math.min(17, 7 + hSpeed * 0.75) * (moving ? 1 : 0.25);
+    if (ps.phase > Math.PI * 2) ps.phase -= Math.PI * 2;
+    // Carve lean from yaw rate (per-tick yaw delta * SIM_HZ 50)
+    let dYaw = p1.yaw - p0.yaw;
+    if (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    else if (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const leanTarget = Math.max(-1, Math.min(1, dYaw * 50 * 0.3)) * Math.min(1, hSpeed / 5);
+    ps.lean += (leanTarget - ps.lean) * (1 - Math.exp(-fdt * 6));
+
+    const gait = Math.min(1, ps.run * 3);
+    const r = ps.run;
+    const s = Math.sin(ps.phase);
+    const cs = Math.cos(ps.phase);
+    const breathe = Math.sin(timeSec * 2.8);
+    const up = Math.max(0, Math.min(1, (p1.vel.y + 1) / 6));
+    const dn = 1 - up;
+
+    // Pose channels: body (y, rx, ry, rz, stretch), arms/legs (x = swing, z = splay; out = -z left / +z right), head.
+    let bY = 0;
+    let bRx = 0;
+    let bRy = 0;
+    let bRz = 0;
+    let bSy = 1;
+    let laX = 0;
+    let laZ = 0;
+    let raX = 0;
+    let raZ = 0;
+    let llX = 0;
+    let llZ = 0;
+    let rlX = 0;
+    let rlZ = 0;
+    let hX = 0;
+    let hY = 0;
+    let hZ = 0;
+
+    if (rig.hoverMode === 'skateboard' || rig.hoverMode === 'hoverboard') {
+      // ---- Board riders: side-on stance, crouch with speed/air/slide, carve lean, balance arms ----
+      const hover = rig.hoverMode === 'hoverboard';
+      const crouch = 0.03 + r * 0.05 + ps.air * (0.05 + up * 0.05) + ps.slide * 0.1 + ps.rail * 0.06;
+      const legA = Math.acos(Math.max(0.2, Math.min(1, (0.74 * Math.cos(0.22) - crouch) / 0.74)));
+      const carve = ps.lean;
+      bY = floatOffset - crouch;
+      bRy = (hover ? 0.32 : 0.48) + ps.rail * 0.25;
+      bRx = (hover ? 0.08 + r * 0.22 : 0.05 + r * 0.12) - ps.slide * 0.18 + ps.air * 0.08;
+      bRz = -carve * 0.32 + Math.sin(timeSec * 2.1) * 0.02 * (1 - r);
+      llX = -legA;
+      rlX = legA;
+      llZ = -0.05;
+      rlZ = 0.05;
+      const sway = Math.sin(timeSec * 3.1) * 0.06;
+      laX = -0.25 - r * 0.15 - ps.air * up * 0.9;
+      raX = 0.3 + r * 0.2 - ps.air * up * 0.9;
+      laZ = -(0.35 + r * 0.3 + ps.slide * 0.4 + ps.rail * 0.5) + sway;
+      raZ = 0.3 + r * 0.35 + ps.slide * 0.4 + ps.rail * 0.5 + sway;
+      hY = -bRy * 0.8;
+      hX = -bRx * 0.5 + 0.04;
+      hZ = -bRz * 0.5;
+      if (rig.boardPivot) {
+        rig.boardPivot.position.y = hover ? 0.16 + floatOffset : 0;
+        rig.boardPivot.rotation.set(
+          ps.air * (up * -0.16 + dn * 0.08) + (hover ? Math.sin(timeSec * 5.2) * 0.04 : 0) - ps.slide * 0.08,
+          ps.rail * (hover ? 0.42 : 0.35),
+          -carve * (hover ? 0.38 : 0.22) + (hover ? Math.sin(timeSec * 3.7) * 0.03 : 0),
+        );
+        if (!hover) {
+          this.wheelAngle += hSpeed * fdt * 4.5;
+          for (let w = 0; w < rig.wheelPivots.length; w++) {
+            rig.wheelPivots[w]!.rotation.x = this.wheelAngle;
+          }
+        }
+      }
     } else {
-      const breathe = Math.sin(timeSec * 2.8);
-      rig.bodyPivot.position.y = floatOffset + breathe * 0.03;
-      rig.bodyPivot.rotation.set(0, 0, 0);
-      rig.bodyPivot.scale.set(1, 1 + breathe * 0.02, 1);
-      rig.leftArm.rotation.set(0, 0, 0.12 + breathe * 0.04);
-      rig.rightArm.rotation.set(0, 0, -0.12 - breathe * 0.04);
-      rig.leftLeg.rotation.set(0, 0, 0);
-      rig.rightLeg.rotation.set(0, 0, 0);
+      // ---- Base locomotion: idle <-> run (walkers) or idle <-> glide (floaters) ----
+      const idle = 1 - gait;
+      if (rig.hoverMode === 'float') {
+        bY = floatOffset;
+        bRx = 0.04 + r * 0.26;
+        bRz = Math.sin(timeSec * 1.7) * 0.04 - ps.lean * 0.2;
+        llX = r * 0.45 + s * 0.12 * gait + idle * Math.sin(timeSec * 2.2) * 0.06;
+        rlX = r * 0.45 - s * 0.12 * gait - idle * Math.sin(timeSec * 2.2) * 0.06;
+        llZ = -0.06;
+        rlZ = 0.06;
+        laX = r * 0.55 + Math.sin(timeSec * 2.6) * 0.06;
+        raX = r * 0.45 - Math.sin(timeSec * 2.6) * 0.06;
+        laZ = -0.14 - r * 0.2;
+        raZ = 0.14 + r * 0.2;
+        hX = -bRx * 0.6 + Math.sin(timeSec * 1.3) * 0.03;
+        hY = idle * Math.sin(timeSec * 0.6) * 0.2;
+      } else {
+        const aLeg = (0.25 + 0.6 * r) * gait;
+        const aArm = (0.2 + 0.55 * r) * gait;
+        bY = idle * breathe * 0.012 + gait * ((Math.abs(cs) - 0.5) * 0.09 * (0.5 + r) + 0.02);
+        bRx = 0.02 + gait * (0.06 + 0.16 * r);
+        bRy = s * 0.1 * r;
+        bRz = -cs * 0.04 * r - ps.lean * 0.15;
+        bSy = 1 + idle * breathe * 0.015;
+        llX = -s * aLeg;
+        rlX = s * aLeg;
+        llZ = -0.03;
+        rlZ = 0.03;
+        laX = s * aArm - 0.12 * r + idle * (-0.05 + breathe * 0.03);
+        raX = -s * aArm - 0.12 * r + idle * (-0.05 - breathe * 0.03);
+        laZ = -0.1 - 0.06 * r - idle * breathe * 0.03;
+        raZ = 0.1 + 0.06 * r + idle * breathe * 0.03;
+        hX = -bRx * 0.55 + gait * Math.abs(cs) * 0.03 + idle * Math.sin(timeSec * 1.3) * 0.03;
+        hY = -bRy * 0.8 + idle * Math.sin(timeSec * 0.6) * 0.18;
+      }
+
+      // ---- Air: tucked legs + arms up while rising, dangling/flailing while falling ----
+      const wa = ps.air;
+      if (wa > 0.001) {
+        bY += (0.04 - bY + (rig.hoverMode === 'float' ? floatOffset : 0)) * wa;
+        bRx += (-0.12 * up + 0.2 * dn - bRx) * wa;
+        bRy += (0 - bRy) * wa;
+        llX += (-0.95 * up - 0.3 * dn - llX) * wa;
+        rlX += (0.45 * up + 0.25 * dn - rlX) * wa;
+        llZ += (-0.1 - llZ) * wa;
+        rlZ += (0.1 - rlZ) * wa;
+        laX += (-2.0 * up - 0.55 * dn - laX) * wa;
+        raX += (-2.0 * up - 0.55 * dn - raX) * wa;
+        laZ += (-0.45 * up - 1.0 * dn - laZ) * wa;
+        raZ += (0.45 * up + 1.0 * dn - raZ) * wa;
+        hX += (0.12 * up - 0.12 * dn - hX) * wa;
+        hY += (0 - hY) * wa;
+        bSy += Math.min(0.12, Math.abs(p1.vel.y) * 0.008) * wa;
+      }
+      // ---- Crouch-slide: low lean-back, lead leg out, arms out for balance ----
+      const ws = ps.slide;
+      if (ws > 0.001) {
+        bY += (-0.24 - bY) * ws;
+        bRx += (-0.5 - bRx) * ws;
+        bRy += (0.3 - bRy) * ws;
+        bRz += (-0.06 - bRz) * ws;
+        llX += (-0.85 - llX) * ws;
+        llZ += (-0.08 - llZ) * ws;
+        rlX += (-0.2 - rlX) * ws;
+        rlZ += (0.7 - rlZ) * ws;
+        laX += (-0.5 - laX) * ws;
+        laZ += (-1.0 - laZ) * ws;
+        raX += (0.4 - raX) * ws;
+        raZ += (1.05 - raZ) * ws;
+        hX += (0.4 - hX) * ws;
+        hY += (-0.28 - hY) * ws;
+      }
+      // ---- Rail grind: side-on crouch, wobbling balance arms ----
+      const wr = ps.rail;
+      if (wr > 0.001) {
+        const wob = Math.sin(timeSec * 9);
+        bY += (-0.06 + floatOffset + Math.sin(timeSec * 14) * 0.02 - bY) * wr;
+        bRx += (0.15 - bRx) * wr;
+        bRy += (1.0 - bRy) * wr;
+        bRz += (wob * 0.12 - bRz) * wr;
+        llX += (-0.35 - llX) * wr;
+        rlX += (0.35 - rlX) * wr;
+        llZ += (-0.1 - llZ) * wr;
+        rlZ += (0.1 - rlZ) * wr;
+        laX += (-0.1 - laX) * wr;
+        raX += (0.1 - raX) * wr;
+        laZ += (-1.2 - wob * 0.2 - laZ) * wr;
+        raZ += (1.2 + wob * 0.2 - raZ) * wr;
+        hX += (-0.1 - hX) * wr;
+        hY += (-0.85 - hY) * wr;
+      }
     }
 
-    rig.bodyPivot.scale.multiplyScalar(rig.baseScale);
+    // Landing squash
+    if (ps.land > 0) {
+      bSy -= ps.land * 0.12;
+      bY -= ps.land * 0.05;
+    }
+
+    const sx = 1 / Math.sqrt(Math.max(0.5, bSy));
+    rig.bodyPivot.position.y = bY;
+    rig.bodyPivot.rotation.set(bRx, bRy, bRz);
+    rig.bodyPivot.scale.set(sx * rig.baseScale, bSy * rig.baseScale, sx * rig.baseScale);
+    rig.leftArm.rotation.set(laX, 0, laZ);
+    rig.rightArm.rotation.set(raX, 0, raZ);
+    rig.leftLeg.rotation.set(llX, 0, llZ);
+    rig.rightLeg.rotation.set(rlX, 0, rlZ);
 
     if (this.playerAttackSwing > 0) {
       rig.rightArm.rotation.x -= Math.sin(this.playerAttackSwing * Math.PI) * 1.15;
@@ -1035,32 +1290,12 @@ export class EntityInstancer {
     // Character-specific signature animations across all 21 fighters!
     if (rig.tailPivot) {
       rig.tailPivot.rotation.y = Math.sin(timeSec * (moving ? 11.5 : 4.2)) * (moving ? 0.42 : 0.22);
-      rig.tailPivot.rotation.x = p1.isSliding ? -0.35 : 0.1;
+      rig.tailPivot.rotation.x = 0.1 - ps.slide * 0.45 + ps.air * (dn * 0.4 - up * 0.2) + r * 0.25;
     }
     if (rig.capePivot) {
       const speedBillow = Math.min(0.85, hSpeed * 0.048);
-      rig.capePivot.rotation.x = 0.12 + speedBillow + Math.sin(timeSec * 9.0) * (0.06 + speedBillow * 0.18);
-    }
-    if (rig.boardPivot) {
-      if (rig.hoverMode === 'hoverboard') {
-        // TonyMcZoom glowing neon hoverboard carving!
-        rig.boardPivot.rotation.set(
-          p1.isSliding ? -0.22 : Math.sin(timeSec * 5.2) * 0.06,
-          p1.railId !== null ? 0.42 : 0.14,
-          Math.sin(timeSec * 6.5) * Math.min(0.24, 0.05 + hSpeed * 0.015),
-        );
-      } else {
-        // Calcium tilted chunky skateboard + spinning wheels!
-        this.wheelAngle += hSpeed * dt * 4.5;
-        rig.boardPivot.rotation.set(
-          p1.isSliding ? -0.18 : Math.sin(timeSec * 4) * 0.04,
-          p1.railId !== null ? 0.35 : 0.08,
-          Math.sin(timeSec * 6) * Math.min(0.18, hSpeed * 0.012),
-        );
-        for (let w = 0; w < rig.wheelPivots.length; w++) {
-          rig.wheelPivots[w]!.rotation.x = this.wheelAngle;
-        }
-      }
+      rig.capePivot.rotation.x =
+        0.12 + speedBillow + Math.sin(timeSec * 9.0) * (0.06 + speedBillow * 0.18) + ps.air * (dn * 0.55 + up * 0.1) + ps.slide * 0.3;
     }
     if (rig.leftWingPivot && rig.rightWingPivot) {
       // Birdo gliding pose when airborne + lively wing flap!
@@ -1079,7 +1314,7 @@ export class EntityInstancer {
         this.diceSpinBoost * Math.cos(timeSec * 9.0) * 0.45,
       );
     } else {
-      rig.headPivot.rotation.set(0, 0, 0);
+      rig.headPivot.rotation.set(hX, hY, hZ);
     }
     if (rig.auraRing) {
       const flexing = p1.invulnTimer > 0;
@@ -1087,8 +1322,9 @@ export class EntityInstancer {
       const auraScale = flexing ? 1.35 + Math.sin(timeSec * 22) * 0.12 : 1.0 + Math.sin(timeSec * 3.5) * 0.06;
       rig.auraRing.scale.setScalar(auraScale);
       if (flexing) {
-        rig.leftArm.rotation.set(-0.6, 0, 1.15);
-        rig.rightArm.rotation.set(-0.6, 0, -1.15);
+        // Double-biceps flex: upper arms out, fists up
+        rig.leftArm.rotation.set(-0.35, 0, -1.25);
+        rig.rightArm.rotation.set(-0.35, 0, 1.25);
       }
     }
 
@@ -1120,16 +1356,25 @@ export class EntityInstancer {
     rig.root.scale.setScalar(scale);
     rig.leftArm.rotation.x = Math.sin(timeSec * 4.2 + entityId) * 0.52;
     rig.rightArm.rotation.x = -Math.sin(timeSec * 4.2 + entityId) * 0.52;
+    let flashScale = 1.0;
     if (rig.kind === 'FinalBoss') {
-      rig.crownGroup.rotation.z = timeSec * 1.4;
+      // Heavy, deliberate sovereign gait (no bouncy stomp), slow menacing arm sway & levitating crown
+      const sway = Math.sin(timeSec * 2.3 + entityId);
+      rig.root.position.y = y + Math.abs(Math.sin(timeSec * 2.3 + entityId)) * 0.08;
+      rig.root.rotation.z = sway * 0.015;
+      rig.leftArm.rotation.x = sway * 0.26 - 0.08;
+      rig.rightArm.rotation.x = -sway * 0.18 - 0.12;
+      rig.crownGroup.rotation.y = timeSec * 0.7;
+      rig.crownGroup.position.y = 7.25 + Math.sin(timeSec * 2.1) * 0.14;
       if (rig.shieldDome) {
         rig.shieldDome.visible = shieldActive;
         if (shieldActive) {
-          rig.shieldDome.rotation.y = timeSec * 0.85;
-          const s = 1.0 + Math.sin(timeSec * 6.0) * 0.04;
-          rig.shieldDome.scale.setScalar(s);
+          rig.shieldDome.rotation.y = timeSec * 0.25;
+          rig.shieldDome.scale.setScalar(1.0 + Math.sin(timeSec * 2.6) * 0.012);
         }
       }
+      // Hits flare the barrier while shielded; armor flash is restrained so the silhouette stays readable
+      flashScale = shieldActive ? 0.25 : 0.55;
     } else if (rig.kind === 'BigBob' || rig.kind === 'Pharaoh') {
       rig.crownGroup.rotation.y = timeSec * 1.6;
       rig.crownGroup.position.y = (rig.kind === 'BigBob' ? 8.85 : 5.95) + Math.sin(timeSec * 3.2) * 0.22;
@@ -1138,8 +1383,10 @@ export class EntityInstancer {
     }
 
     const flash = flashRem > 0 ? Math.min(1, flashRem * 10) : 0;
+    const shieldMat = rig.shieldDome ? (rig.shieldDome.material as THREE.ShaderMaterial) : null;
     for (let m = 0; m < rig.toonMaterials.length; m++) {
-      setMkToonHitFlash(rig.toonMaterials[m]!, flash);
+      const mat = rig.toonMaterials[m]!;
+      setMkToonHitFlash(mat, mat === shieldMat ? flash : flash * flashScale);
     }
   }
 
@@ -1506,6 +1753,10 @@ export class EntityInstancer {
     const list = currState.areaEffects;
     const count = Math.min(list.length, AREA_EFFECT_POOL_CAPACITY);
     const pPos = currState.player.pos;
+    const hz = this.hazardFx;
+    hz.decalCount = 0;
+    hz.shardCount = 0;
+    hz.iceCount = 0;
 
     for (let i = 0; i < AREA_EFFECT_POOL_CAPACITY; i++) {
       const slot = this.areaSlots[i]!;
@@ -1515,19 +1766,25 @@ export class EntityInstancer {
       }
 
       const ae = list[i]!;
-      slot.group.visible = true;
-      slot.group.position.set(ae.pos.x, ae.pos.y, ae.pos.z);
-
       const r = Math.max(0.5, ae.radius);
-      const frac = 1.0 - Math.max(0, Math.min(1, ae.lifeSec / Math.max(0.01, ae.maxLifeSec)));
       const isEnemyHazard = !ae.ownerIsPlayer;
       const wid = this.lowerCached(ae.weaponId);
 
-      // Determine vibrant weapon/element palette
-      let hex = 0xffd84d;
+      // Enemy hazards -> instanced crisp telegraph decal + cel-outlined crystal rupture (no per-slot meshes)
       if (isEnemyHazard) {
-        hex = 0xff2e4c;
-      } else if (wid.includes('noodle')) {
+        slot.group.visible = false;
+        this.pushHazardFx(ae, wid, r, currState.mapId, timeSec);
+        continue;
+      }
+
+      slot.group.visible = true;
+      slot.group.position.set(ae.pos.x, ae.pos.y, ae.pos.z);
+      // Elapsed fraction (sim lifeSec counts up 0 -> maxLifeSec)
+      const frac = Math.max(0, Math.min(1, ae.lifeSec / Math.max(0.01, ae.maxLifeSec)));
+
+      // Determine vibrant weapon/element palette (player-owned effects keep the player's own colors)
+      let hex = 0xffd84d;
+      if (wid.includes('noodle')) {
         hex = 0xff5cf4;
       } else if (wid.includes('dragon')) {
         hex = 0xff621f;
@@ -1557,15 +1814,20 @@ export class EntityInstancer {
 
       (slot.ringMat.uniforms.uBaseColor!.value as THREE.Color).setHex(hex);
       (slot.ringMat.uniforms.uEmissive!.value as THREE.Color).setHex(hex);
-      (slot.discMat.uniforms.uBaseColor!.value as THREE.Color).setHex(hex);
-      (slot.discMat.uniforms.uEmissive!.value as THREE.Color).setHex(hex);
+      (slot.discMat.uniforms.uColor!.value as THREE.Color).setHex(hex);
+      (slot.discMat.uniforms.uFillColor!.value as THREE.Color).setHex(hex);
 
-      const pulse = 1.0 + Math.sin(timeSec * (isEnemyHazard ? 18 : 7)) * 0.05;
-      const ringScale = ae.kind === 'nova' ? r * (0.25 + frac * 0.85) : r * pulse;
-      slot.ring.scale.set(ringScale, 1, ringScale);
-      const discScale = r * (isEnemyHazard ? 0.3 + frac * 0.7 : ae.kind === 'pool' ? 0.94 + Math.sin(timeSec * 8 + ae.id) * 0.05 : 0.96);
+      // Nova: expanding crisp crest ring; auras/pools: calm rune magic circle (never an additive blob)
+      const isNova = ae.kind === 'nova';
+      slot.ring.visible = isNova;
+      if (isNova) {
+        const ringScale = r * (0.25 + frac * 0.85);
+        slot.ring.scale.set(ringScale, 1, ringScale);
+        slot.ringMat.uniforms.uOpacity!.value = 0.66 * (1 - frac * 0.85);
+      }
+      const discScale = r * (ae.kind === 'pool' ? 0.94 + Math.sin(timeSec * 8 + ae.id) * 0.03 : 0.98);
       slot.disc.scale.set(discScale, 1, discScale);
-      slot.discMat.uniforms.uOpacity!.value = ae.kind === 'pool' ? 0.42 : isEnemyHazard ? 0.32 : 0.24;
+      slot.discMat.uniforms.uOpacity!.value = ae.kind === 'pool' ? 0.6 : isNova ? 0.5 * (1 - frac) : 0.42;
 
       // Reset optional sub-meshes cleanly
       slot.column.visible = false;
@@ -1573,7 +1835,6 @@ export class EntityInstancer {
       slot.column.quaternion.identity();
       slot.coreMesh.visible = false;
       slot.accretionRing.visible = false;
-      slot.spikes.visible = false;
       slot.slashMesh.visible = false;
 
       // 1. SpaceNoodle Tether Beam (connects player <-> target position cleanly!)
@@ -1638,18 +1899,21 @@ export class EntityInstancer {
       }
 
       // 4. FrostWalker Expanding Ice Nova Crystal Spikes!
-      if (!isEnemyHazard && (wid.includes('frost') || (ae.kind === 'nova' && ae.element === 'Ice'))) {
-        slot.spikes.visible = true;
-        slot.spikes.scale.set(r * 0.65, (1.0 - frac * 0.45) * 1.1, r * 0.65);
-        (slot.spikeMat.uniforms.uBaseColor!.value as THREE.Color).setHex(0xa6f7ff);
-        (slot.spikeMat.uniforms.uEmissive!.value as THREE.Color).setHex(0x38e8ff);
+      if ((wid.includes('frost') || (ae.kind === 'nova' && ae.element === 'Ice')) && hz.iceCount < AREA_EFFECT_POOL_CAPACITY) {
+        const k = hz.iceCount++;
+        const grow = Math.min(1, frac / 0.12);
+        this._pos.set(ae.pos.x, ae.pos.y - 0.1, ae.pos.z);
+        this._quat.setFromAxisAngle(this._yAxis, ae.id * 1.7);
+        this._scale.set(r * 0.55, grow * (1.0 - frac * 0.55) * 0.72, r * 0.55);
+        this._mat.compose(this._pos, this._quat, this._scale);
+        hz.iceShard.setMatrixAt(k, this._mat);
+        hz.iceShardOutline.setMatrixAt(k, this._mat);
+        this._col.setHex(0xc8f6ff);
+        hz.iceShard.setColorAt(k, this._col);
       }
 
       // 5. Hades Calligraphic Melee Slash Arc (Sword, Katana, HeroSword, CorruptedSword, Scythe, DragonsBreath)
-      if (
-        !isEnemyHazard &&
-        (wid.includes('sword') || wid.includes('katana') || wid.includes('scythe') || wid.includes('dragon'))
-      ) {
+      if (wid.includes('sword') || wid.includes('katana') || wid.includes('scythe') || wid.includes('dragon')) {
         slot.slashMesh.visible = true;
         slot.slashMesh.scale.setScalar(r * (0.78 + frac * 0.48));
         slot.slashMesh.rotation.y = timeSec * 11.5 + ae.id;
@@ -1657,16 +1921,117 @@ export class EntityInstancer {
         slot.slashMat.uniforms.uOpacity!.value = Math.max(0.15, (1 - frac) * 0.96);
       }
 
-      // 6. Enemy Hazard Spikes / SandPillars / GhostSpikes erupting after warning telegraph fills!
-      if (isEnemyHazard && frac > 0.55) {
-        slot.spikes.visible = true;
-        const erupt = Math.min(1, (frac - 0.55) / 0.25);
-        slot.spikes.scale.set(r * 0.48, erupt * 1.55, r * 0.48);
-        const hazardCol =
-          currState.mapId === 'Desert' ? 0xd99642 : currState.mapId === 'Graveyard' ? 0x9b5de5 : 0x7a482b;
-        (slot.spikeMat.uniforms.uBaseColor!.value as THREE.Color).setHex(hazardCol);
-        (slot.spikeMat.uniforms.uEmissive!.value as THREE.Color).setHex(0xff3b5c);
-      }
+    }
+
+    this.finishHazardFx();
+  }
+
+  /**
+   * Writes one enemy hazard into the instanced telegraph + rupture pools. Telegraph timing is derived
+   * from the sim fields: the first damage tick lands at lifeSec + tickTimer (tickTimer counts down and
+   * jumps by tickIntervalSec after the tick, which pushes the sum past maxLifeSec => erupted).
+   */
+  private pushHazardFx(ae: AreaEffectState, wid: string, r: number, mapId: MapId, timeSec: number): void {
+    const hz = this.hazardFx;
+    if (hz.decalCount >= AREA_EFFECT_POOL_CAPACITY) return;
+    const life = ae.lifeSec;
+    const sum = life + ae.tickTimer;
+    const erupted = sum > ae.maxLifeSec + 1e-3;
+    const eruptAt = Math.max(0.05, erupted ? sum - ae.tickIntervalSec : sum);
+    const prog = Math.max(0, Math.min(1, life / eruptAt));
+    const post = erupted ? Math.max(0, Math.min(1, (life - eruptAt) / Math.max(0.05, ae.maxLifeSec - eruptAt))) : 0;
+    const isShock = wid.includes('slam') || wid.includes('boomer');
+
+    // Enemy danger language is always warm red/orange; rupture body tint follows the hazard/biome
+    let danger = 0xff3a1a;
+    let body = 0x3a2f48;
+    if (wid.includes('sand')) {
+      danger = 0xff7a1f;
+      body = 0xd9a35b;
+    } else if (wid.includes('ghost')) {
+      danger = 0xff2f4a;
+      body = 0xb5a6d6;
+    } else if (wid.includes('root')) {
+      danger = 0xff5a24;
+      body = 0x7a5534;
+    } else if (wid.includes('bone')) {
+      danger = 0xff4a2a;
+      body = 0xe8dfc8;
+    } else if (wid.includes('scorpion')) {
+      danger = 0xff6a1a;
+      body = 0x8a5a3a;
+    } else if (wid.includes('boomer')) {
+      danger = 0xff7a00;
+    } else if (wid.includes('slam')) {
+      danger = 0xff6a1a;
+    } else if (mapId === 'Desert') {
+      body = 0xd9a35b;
+    } else if (mapId === 'Graveyard') {
+      body = 0xb5a6d6;
+    } else if (mapId === 'Forest') {
+      body = 0x7a5534;
+    }
+
+    const idx = hz.decalCount++;
+    this._pos.set(ae.pos.x, ae.pos.y - 0.04, ae.pos.z);
+    this._quat.setFromAxisAngle(this._yAxis, ae.id * 2.399);
+    this._scale.set(r, 1, r);
+    this._mat.compose(this._pos, this._quat, this._scale);
+    hz.decal.setMatrixAt(idx, this._mat);
+    this._col.setHex(danger);
+    hz.decal.setColorAt(idx, this._col);
+    const arr = hz.decalParams.array as Float32Array;
+    const p4 = idx * 4;
+    arr[p4] = prog;
+    arr[p4 + 1] = post;
+    arr[p4 + 2] = (ae.id * 0.618034) % 1;
+    arr[p4 + 3] = isShock ? 1 : 0;
+
+    if (isShock) return;
+    // Rupture: anticipation rumble at the end of the telegraph, overshoot eruption, then retract
+    let sy = 0;
+    if (erupted) {
+      const e = Math.min(1, post / 0.16) - 1;
+      const back = 1 + 2.70158 * e * e * e + 1.70158 * e * e;
+      sy = back * (post > 0.72 ? Math.max(0, 1 - (post - 0.72) / 0.28) : 1);
+    } else if (prog > 0.82) {
+      sy = ((prog - 0.82) / 0.18) * 0.14 * (0.8 + 0.2 * Math.sin(timeSec * 40 + ae.id));
+    }
+    if (sy <= 0.001 || hz.shardCount >= AREA_EFFECT_POOL_CAPACITY) return;
+    const hy = Math.min(3.4, Math.max(2.0, ae.height * 0.62)) / SHARD_CLUSTER_HEIGHT;
+    const k = hz.shardCount++;
+    this._pos.set(ae.pos.x, ae.pos.y - 0.12, ae.pos.z);
+    this._quat.setFromAxisAngle(this._yAxis, ae.id * 1.7);
+    this._scale.set(r * 0.72, hy * sy, r * 0.72);
+    this._mat.compose(this._pos, this._quat, this._scale);
+    hz.shard.setMatrixAt(k, this._mat);
+    hz.shardOutline.setMatrixAt(k, this._mat);
+    this._col.setHex(body);
+    hz.shard.setColorAt(k, this._col);
+  }
+
+  private finishHazardFx(): void {
+    const hz = this.hazardFx;
+    hz.decal.count = hz.decalCount;
+    hz.decal.visible = hz.decalCount > 0;
+    if (hz.decalCount > 0) {
+      hz.decal.instanceMatrix.needsUpdate = true;
+      if (hz.decal.instanceColor) hz.decal.instanceColor.needsUpdate = true;
+      hz.decalParams.needsUpdate = true;
+    }
+    this.finishShardPool(hz.shard, hz.shardOutline, hz.shardCount);
+    this.finishShardPool(hz.iceShard, hz.iceShardOutline, hz.iceCount);
+  }
+
+  private finishShardPool(main: THREE.InstancedMesh, out: THREE.InstancedMesh, n: number): void {
+    main.count = n;
+    out.count = n;
+    main.visible = n > 0;
+    out.visible = n > 0;
+    if (n > 0) {
+      main.instanceMatrix.needsUpdate = true;
+      out.instanceMatrix.needsUpdate = true;
+      if (main.instanceColor) main.instanceColor.needsUpdate = true;
     }
   }
 
@@ -1738,21 +2103,18 @@ export class EntityInstancer {
         ringSlot.group.visible = true;
         ringSlot.group.position.set(it.pos.x, it.pos.y + 0.04, it.pos.z);
 
+        // Rune charge ring: engraved glyph band lights up clockwise with charge progress
         const isGold = variant === 'golden';
-        const ringHex = isGold ? 0xffe45e : 0x4df5ff;
-        (ringSlot.outerMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringHex);
-        (ringSlot.outerMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringHex);
-        (ringSlot.fillMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringHex);
-        (ringSlot.fillMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringHex);
-
+        const u = ringSlot.mat.uniforms;
+        (u.uColor!.value as THREE.Color).setHex(isGold ? 0xffb93b : 0x3fd8ff);
+        (u.uFillColor!.value as THREE.Color).setHex(isGold ? 0xfff1b0 : 0xffe066);
         const r = Math.max(2.5, it.radius);
-        const pulse = 1.0 + Math.sin(timeSec * 4.2 + it.id) * 0.03;
-        ringSlot.outerRing.scale.set(r * pulse, 1, r * pulse);
-
+        ringSlot.disc.scale.set(r, 1, r);
         const chargeDur = Math.max(0.01, it.chargeDurationSec || 5.0);
-        const prog = Math.max(0.05, Math.min(1, it.chargeProgress / chargeDur));
-        ringSlot.fillDisc.scale.set(r * prog, 1, r * prog);
-        ringSlot.fillMat.uniforms.uOpacity!.value = it.chargeProgress > 0.01 ? 0.36 : 0.12;
+        const charging = it.chargeProgress > 0.01;
+        u.uProgress!.value = Math.max(0, Math.min(1, it.chargeProgress / chargeDur));
+        u.uActive!.value = charging ? 0.3 : 1.0;
+        u.uOpacity!.value = charging ? 1.0 : 0.75;
       }
     }
 
@@ -1764,17 +2126,16 @@ export class EntityInstancer {
         ringSlot.group.visible = true;
         ringSlot.group.position.set(plate.pos.x, plate.pos.y + 0.06, plate.pos.z);
 
-        const ringHex = plate.activated ? 0x4df5ff : currState.player.hasCryptKey ? 0xd946ef : 0x6b5b95;
-        (ringSlot.outerMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringHex);
-        (ringSlot.outerMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringHex);
-        (ringSlot.fillMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringHex);
-        (ringSlot.fillMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringHex);
-
+        const hasKey = currState.player.hasCryptKey;
+        const ringHex = plate.activated ? 0x4df5ff : hasKey ? 0xd946ef : 0x6b5b95;
+        const u = ringSlot.mat.uniforms;
+        (u.uColor!.value as THREE.Color).setHex(ringHex);
+        (u.uFillColor!.value as THREE.Color).setHex(plate.activated ? 0xb8fbff : 0xf0a8ff);
         const r = Math.max(2.6, plate.radius);
-        const pulse = plate.activated ? 1.0 : 1.0 + Math.sin(timeSec * 5.0 + plate.index) * 0.05;
-        ringSlot.outerRing.scale.set(r * pulse, 1, r * pulse);
-        ringSlot.fillDisc.scale.set(r * (plate.activated ? 0.96 : 0.38), 1, r * (plate.activated ? 0.96 : 0.38));
-        ringSlot.fillMat.uniforms.uOpacity!.value = plate.activated ? 0.42 : currState.player.hasCryptKey ? 0.24 : 0.1;
+        ringSlot.disc.scale.set(r, 1, r);
+        u.uProgress!.value = plate.activated ? 1.0 : 0.0;
+        u.uActive!.value = plate.activated ? 0.0 : hasKey ? 1.0 : 0.2;
+        u.uOpacity!.value = plate.activated ? 1.0 : hasKey ? 0.85 : 0.5;
       }
     }
 
@@ -1838,32 +2199,29 @@ export class EntityInstancer {
       const isActive = py.active && !py.cleansed;
       const hasStolen = py.stolenWeaponId !== null && !isCleansed;
 
-      // Color coding: Emerald when cleansed, pulsing crimson-magenta when active, dim violet when dormant
-      const pillarEmissive = isCleansed ? 0x1fc77e : isActive ? 0xff2644 : 0x3b186e;
-      (slot.pillarMat.uniforms.uEmissive!.value as THREE.Color).setHex(pillarEmissive);
-      slot.pillarMat.uniforms.uEmissiveIntensity!.value = isActive
-        ? 0.55 + Math.sin(timeSec * 8 + i) * 0.18
+      // State palette: uncleansed = crimson-magenta, holding a stolen weapon = gold, cleansed = jade
+      const stateHex = isCleansed ? 0x3dffb0 : hasStolen ? 0xffc23d : isActive ? 0xff2a55 : 0x4a2a6e;
+      (slot.pillarMat.uniforms.uEmissive!.value as THREE.Color).setHex(isCleansed ? 0x0c2a1e : isActive ? 0x2a0612 : 0x0e0818);
+      slot.pillarMat.uniforms.uEmissiveIntensity!.value = isActive ? 0.25 + Math.sin(timeSec * 5 + i) * 0.08 : 0.2;
+      (slot.crystalMat.uniforms.uBaseColor!.value as THREE.Color).setHex(stateHex);
+      (slot.crystalMat.uniforms.uEmissive!.value as THREE.Color).setHex(stateHex);
+      slot.crystalMat.uniforms.uEmissiveIntensity!.value = isActive
+        ? 1.0 + Math.sin(timeSec * 6 + i) * 0.25
         : isCleansed
-          ? 0.42
-          : 0.15;
+          ? 0.9
+          : 0.18;
 
-      // Ground radial charge ring filling smoothly with py.chargeProgress!
+      // Rune charge ring: glyph band fills clockwise with py.chargeProgress
       const r = Math.max(2.6, py.radius);
-      const ringPulse = isActive ? 1.0 + Math.sin(timeSec * 6.0 + i) * 0.04 : 1.0;
-      slot.outerRing.visible = isActive || isCleansed;
-      slot.outerRing.scale.set(r * ringPulse, 1, r * ringPulse);
-      const ringCol = isCleansed ? 0x4dff9e : hasStolen ? 0xffe45e : 0xff2ec4;
-      (slot.outerMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringCol);
-      (slot.outerMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringCol);
-
+      slot.ringDisc.visible = isActive || isCleansed;
+      slot.ringDisc.scale.set(r, 1, r);
       const pylonDur = Math.max(0.01, py.chargeDurationSec || 4.0);
-      const prog = isCleansed ? 1.0 : Math.max(0.06, Math.min(1, py.chargeProgress / pylonDur));
-      slot.fillDisc.visible = isActive || isCleansed;
-      slot.fillDisc.scale.set(r * prog, 1, r * prog);
-      const fillCol = isCleansed ? 0x4dff9e : 0xffd23f;
-      (slot.fillMat.uniforms.uBaseColor!.value as THREE.Color).setHex(fillCol);
-      (slot.fillMat.uniforms.uEmissive!.value as THREE.Color).setHex(fillCol);
-      slot.fillMat.uniforms.uOpacity!.value = isCleansed ? 0.22 : py.chargeProgress > 0.01 ? 0.44 : 0.16;
+      const ru = slot.ringMat.uniforms;
+      (ru.uColor!.value as THREE.Color).setHex(isCleansed ? 0x3dffb0 : hasStolen ? 0xffb93b : 0xff2a55);
+      (ru.uFillColor!.value as THREE.Color).setHex(isCleansed ? 0xb8ffe4 : 0x5dffc0);
+      ru.uProgress!.value = isCleansed ? 1.0 : Math.max(0, Math.min(1, py.chargeProgress / pylonDur));
+      ru.uActive!.value = isCleansed ? 0.0 : py.chargeProgress > 0.01 ? 0.3 : 1.0;
+      ru.uOpacity!.value = isCleansed ? 0.6 : 0.95;
 
       // Spinning stolen-weapon hologram above pylons holding a stolen weapon!
       if (hasStolen) {
@@ -1876,20 +2234,34 @@ export class EntityInstancer {
         slot.holoGroup.visible = false;
       }
 
-      // Pulsing crimson energy beam linking active pylon crystal -> Final Boss!
+      // Tether beams: active pylon crystal -> Overlord core (crimson / gold w/ stolen weapon);
+      // cleansed pylons release a calm jade light shaft skyward.
+      const crystalTopY = py.pos.y + 6.3 + slot.riseOffset;
       if (isActive && this.finalBossActive && slot.riseOffset > -2.5) {
         slot.beamMesh.visible = true;
-        this._vecA.set(py.pos.x, py.pos.y + 6.05 + slot.riseOffset, py.pos.z);
+        this._vecA.set(py.pos.x, crystalTopY, py.pos.z);
         this._vecB.subVectors(this.finalBossWorldPos, this._vecA);
         const beamLen = Math.max(0.5, this._vecB.length());
         this._mid.addVectors(this._vecA, this.finalBossWorldPos).multiplyScalar(0.5);
         this._vecB.normalize();
         this._quat.setFromUnitVectors(this._yAxis, this._vecB);
-
         slot.beamMesh.position.copy(this._mid);
         slot.beamMesh.quaternion.copy(this._quat);
-        const pulseW = 0.85 + Math.sin(timeSec * 16.0 + i * 1.1) * 0.25;
-        slot.beamMesh.scale.set(pulseW, beamLen, pulseW);
+        slot.beamMesh.scale.set(1, beamLen, 1);
+        (slot.beamMat.uniforms.uColor!.value as THREE.Color).setHex(hasStolen ? 0xffb52e : 0xff2a55);
+        slot.beamMat.uniforms.uOpacity!.value = 0.92;
+        slot.beamMat.uniforms.uRadius!.value = 0.18;
+        slot.beamMat.uniforms.uFlowSpeed!.value = 9.0;
+      } else if (isCleansed && slot.riseOffset > -2.5) {
+        slot.beamMesh.visible = true;
+        const shaftLen = 16;
+        slot.beamMesh.position.set(py.pos.x, crystalTopY + 0.6 + shaftLen * 0.5, py.pos.z);
+        slot.beamMesh.quaternion.identity();
+        slot.beamMesh.scale.set(1, shaftLen, 1);
+        (slot.beamMat.uniforms.uColor!.value as THREE.Color).setHex(0x3dffb0);
+        slot.beamMat.uniforms.uOpacity!.value = 0.5;
+        slot.beamMat.uniforms.uRadius!.value = 0.16;
+        slot.beamMat.uniforms.uFlowSpeed!.value = 4.0;
       } else {
         slot.beamMesh.visible = false;
       }
@@ -1913,11 +2285,11 @@ export class EntityInstancer {
       const lit = lamp.lit;
       const r = Math.max(2.6, lamp.radius);
       const lampDur = Math.max(0.01, lamp.chargeDurationSec || DARKNESS_LAMP_CHARGE_DURATION_SEC);
-      const prog = lit ? 1.0 : Math.max(0.05, Math.min(1, lamp.chargeProgress / lampDur));
+      const prog = lit ? 1.0 : Math.max(0, Math.min(1, lamp.chargeProgress / lampDur));
 
       // Lantern flame & iron rim glow vividly when lit (especially during Big Bob's Darkness!)
       const flamePulse = 1.0 + Math.sin(timeSec * 9.0 + i) * 0.14;
-      slot.flameMesh.scale.setScalar(lit ? 1.25 * flamePulse : 0.45);
+      slot.flameMesh.scale.setScalar(lit ? 0.95 * flamePulse : 0.4);
       slot.flameMesh.rotation.y = timeSec * 2.5 + i;
       (slot.flameMat.uniforms.uBaseColor!.value as THREE.Color).setHex(lit ? 0xfff08a : 0x3b4254);
       (slot.flameMat.uniforms.uEmissive!.value as THREE.Color).setHex(lit ? 0xffae19 : 0x1e2230);
@@ -1926,16 +2298,14 @@ export class EntityInstancer {
       (slot.postMat.uniforms.uEmissive!.value as THREE.Color).setHex(lit ? 0xffae19 : 0x2a1f45);
       slot.postMat.uniforms.uEmissiveIntensity!.value = lit ? (darkOn ? 0.55 : 0.3) : 0.08;
 
-      // Ground light pool + charging ring
-      const ringCol = lit ? 0xffe45e : darkOn ? 0xb938ff : 0x6b5b95;
-      (slot.outerMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringCol);
-      (slot.outerMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringCol);
-      slot.outerRing.scale.set(r, 1, r);
-
-      (slot.fillMat.uniforms.uBaseColor!.value as THREE.Color).setHex(lit ? 0xffe066 : 0xffb703);
-      (slot.fillMat.uniforms.uEmissive!.value as THREE.Color).setHex(lit ? 0xffae19 : 0xd97706);
-      slot.fillDisc.scale.set(r * prog, 1, r * prog);
-      slot.fillMat.uniforms.uOpacity!.value = lit ? (darkOn ? 0.52 : 0.34) : lamp.chargeProgress > 0.01 ? 0.32 : 0.08;
+      // Ground rune charge ring (warm safe-zone once lit)
+      const lu = slot.ringMat.uniforms;
+      (lu.uColor!.value as THREE.Color).setHex(lit ? 0xffd86a : darkOn ? 0xb938ff : 0x6b5b95);
+      (lu.uFillColor!.value as THREE.Color).setHex(lit ? 0xfff0b0 : 0xffc24a);
+      slot.ringDisc.scale.set(r, 1, r);
+      lu.uProgress!.value = prog;
+      lu.uActive!.value = lit ? 0.0 : lamp.chargeProgress > 0.01 ? 0.3 : 1.0;
+      lu.uOpacity!.value = lit ? (darkOn ? 1.0 : 0.75) : darkOn ? 0.9 : 0.55;
 
       // Warm golden light cone beam shining down when lit!
       slot.lightCone.visible = lit;
@@ -1970,28 +2340,29 @@ export class EntityInstancer {
       slot.colMat.dispose();
       slot.coreMat.dispose();
       slot.accretionMat.dispose();
-      slot.spikeMat.dispose();
       slot.slashMat.dispose();
     }
     for (const g of this.areaGeometries) g.dispose();
+    this.hazardFx.decalMat.dispose();
+    this.hazardFx.shardMat.dispose();
+    this.hazardFx.iceShardMat.dispose();
+    this.hazardFx.shardOutlineMat.dispose();
+    for (const g of this.hazardFx.geometries) g.dispose();
     for (const slot of this.interactableSlotList) {
       slot.mainMat.dispose();
       slot.outlineMat.dispose();
     }
     this.interactableSlots.clear();
     this.interactableSlotList.length = 0;
-    for (const sr of this.shrineRings) {
-      sr.outerMat.dispose();
-      sr.fillMat.dispose();
-    }
+    for (const sr of this.shrineRings) sr.mat.dispose();
     for (const g of this.shrineRingGeometries) g.dispose();
     for (const g of this.portalGeometries) g.dispose();
     for (const m of this.portalMaterials) m.dispose();
 
     for (const p of this.pylonSlots) {
       p.pillarMat.dispose();
-      p.outerMat.dispose();
-      p.fillMat.dispose();
+      p.crystalMat.dispose();
+      p.ringMat.dispose();
       p.beamMat.dispose();
       p.holoMat.dispose();
     }
@@ -2001,8 +2372,7 @@ export class EntityInstancer {
     for (const l of this.lampSlots) {
       l.postMat.dispose();
       l.flameMat.dispose();
-      l.outerMat.dispose();
-      l.fillMat.dispose();
+      l.ringMat.dispose();
       l.coneMat.dispose();
     }
     for (const g of this.lampGeometries) g.dispose();

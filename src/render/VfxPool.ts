@@ -16,14 +16,23 @@
 import * as THREE from 'three';
 import type { ElementType, PlayerState, SimEvent, SimState } from '../contracts/index';
 import {
-  createEnergyBeamMaterial,
   createMkToonMaterial,
-  createShockwaveRingMaterial,
+  createOutlineMaterial,
   createSlashArcMaterial,
+  createSmoothOutlineGeometry,
 } from './toonShader';
+import { createLightPillarMaterial, createSoftShockRingMaterial } from './CombatFxShaders';
 import { createCalligraphicSlashGeometry } from '../assets/SculptedMeshes';
 
 const CUBE_CAPACITY = 768;
+const ERUPT_MEMORY = 64;
+
+// Enemy-hazard danger language (warm red / orange / obsidian) vs player reward language (gold / cream / element)
+const HAZARD_EMBER = 0xff6a1f;
+const HAZARD_CRIMSON = 0xff3a1a;
+const HAZARD_CHIP = 0x2a2230;
+const KILL_CREAM = 0xfff0c8;
+const REWARD_GOLD = 0xffd23f;
 const RING_CAPACITY = 112;
 const BEAM_CAPACITY = 56;
 const SLASH_CAPACITY = 40;
@@ -45,6 +54,13 @@ export class VfxPool {
   private readonly cubeMesh: THREE.InstancedMesh;
   private readonly cubeGeo: THREE.BufferGeometry;
   private readonly cubeMat: THREE.ShaderMaterial;
+  /** Thin cel ink hull around chunky particles (same instance matrices) */
+  private readonly cubeOutlineMesh: THREE.InstancedMesh;
+  private readonly cubeOutlineGeo: THREE.BufferGeometry;
+  private readonly cubeOutlineMat: THREE.ShaderMaterial;
+  /** Recently erupted enemy hazard ids (zero-alloc ring buffer) so each rupture bursts exactly once */
+  private readonly eruptedIds = new Int32Array(ERUPT_MEMORY).fill(-1);
+  private eruptedCursor = 0;
   private readonly cPos = new Float32Array(CUBE_CAPACITY * 3);
   private readonly cVel = new Float32Array(CUBE_CAPACITY * 3);
   private readonly cColor = new Float32Array(CUBE_CAPACITY * 3);
@@ -117,26 +133,32 @@ export class VfxPool {
     this.cubeGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
     this.cubeMat = createMkToonMaterial({
       color: 0xffffff,
-      emissive: 0x666666,
-      emissiveIntensity: 0.65,
-      rimStrength: 0.25,
+      emissive: 0x4a4a4a,
+      emissiveIntensity: 0.42,
+      rimStrength: 0.3,
       rimColor: 0xffffff,
       hatchStrength: 0.0,
     });
     this.cubeMesh = new THREE.InstancedMesh(this.cubeGeo, this.cubeMat, CUBE_CAPACITY);
     this.cubeMesh.count = 0;
     this.cubeMesh.frustumCulled = false;
+    this.cubeOutlineGeo = createSmoothOutlineGeometry(this.cubeGeo);
+    this.cubeOutlineMat = createOutlineMaterial(0.018, 0x0b0d14);
+    this.cubeOutlineMesh = new THREE.InstancedMesh(this.cubeOutlineGeo, this.cubeOutlineMat, CUBE_CAPACITY);
+    this.cubeOutlineMesh.count = 0;
+    this.cubeOutlineMesh.frustumCulled = false;
+    this.cubeOutlineMesh.visible = false;
 
-    this.ringGeo = new THREE.RingGeometry(0.56, 1.0, 28);
+    this.ringGeo = new THREE.RingGeometry(0.56, 1.0, 40);
     this.ringGeo.rotateX(-Math.PI * 0.5);
-    this.ringMat = createShockwaveRingMaterial(0xffffff, 0.92);
+    this.ringMat = createSoftShockRingMaterial();
     this.ringMesh = new THREE.InstancedMesh(this.ringGeo, this.ringMat, RING_CAPACITY);
     this.ringMesh.count = 0;
     this.ringMesh.frustumCulled = false;
 
     this.beamGeo = new THREE.CylinderGeometry(0.45, 0.62, 1.0, 12, 1, true);
     this.beamGeo.translate(0, 0.5, 0);
-    this.beamMat = createEnergyBeamMaterial(0xffffff, 0.78);
+    this.beamMat = createLightPillarMaterial();
     this.beamMesh = new THREE.InstancedMesh(this.beamGeo, this.beamMat, BEAM_CAPACITY);
     this.beamMesh.count = 0;
     this.beamMesh.frustumCulled = false;
@@ -153,7 +175,7 @@ export class VfxPool {
     this.beamMesh.setColorAt(0, white);
     this.slashMesh.setColorAt(0, white);
 
-    this.rootGroup.add(this.cubeMesh, this.ringMesh, this.beamMesh, this.slashMesh);
+    this.rootGroup.add(this.cubeMesh, this.cubeOutlineMesh, this.ringMesh, this.beamMesh, this.slashMesh);
   }
 
   private fastRand(): number {
@@ -171,9 +193,11 @@ export class VfxPool {
     this.bLife.fill(0);
     this.sLife.fill(0);
     this.cubeMesh.count = 0;
+    this.cubeOutlineMesh.count = 0;
     this.ringMesh.count = 0;
     this.beamMesh.count = 0;
     this.slashMesh.count = 0;
+    this.eruptedIds.fill(-1);
   }
 
   public spawnSlash(
@@ -362,13 +386,14 @@ export class VfxPool {
         case 'damage_dealt': {
           const baseHex = ELEMENT_HEX[ev.element] ?? 0xfff4d4;
           if (ev.isBonker) {
-            this.spawnRing(ev.pos.x, ev.pos.y + 0.9, ev.pos.z, 0xff2ec4, 0.6, 5.8, 0.48);
-            this.spawnRing(ev.pos.x, ev.pos.y + 0.95, ev.pos.z, 0xffd84d, 0.4, 4.2, 0.38);
-            this.spawnSlash(ev.pos.x, ev.pos.y + 1.15, ev.pos.z, this.fastRand() * 6.28, 0xff2ec4, 2.8, 0.30, 0.32);
-            this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, 0xff2ec4, 1.4, 14.0, 0.32);
-            this.spawnBurst(ev.pos.x, ev.pos.y + 1.1, ev.pos.z, 24, 0xffd84d, 6.0, 15.0, 0.9, 1.8, 0.58, -14);
+            // BONK! super-burst: gold crest + element-tinted inner ring, cream slash, slim pillar (no pink white-out)
+            this.spawnRing(ev.pos.x, ev.pos.y + 0.9, ev.pos.z, REWARD_GOLD, 0.6, 5.4, 0.46);
+            this.spawnRing(ev.pos.x, ev.pos.y + 0.95, ev.pos.z, baseHex, 0.4, 3.6, 0.36);
+            this.spawnSlash(ev.pos.x, ev.pos.y + 1.15, ev.pos.z, this.fastRand() * 6.28, 0xffe9a0, 2.6, 0.28, 0.32);
+            this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, REWARD_GOLD, 0.85, 9.0, 0.3);
+            this.spawnBurst(ev.pos.x, ev.pos.y + 1.1, ev.pos.z, 18, REWARD_GOLD, 6.0, 14.0, 0.85, 1.6, 0.55, -14);
           } else if (ev.isMegacrit) {
-            this.spawnRing(ev.pos.x, ev.pos.y + 0.8, ev.pos.z, 0xff5722, 0.5, 3.8, 0.36);
+            this.spawnRing(ev.pos.x, ev.pos.y + 0.8, ev.pos.z, 0xffb703, 0.5, 3.8, 0.36);
             this.spawnSlash(ev.pos.x, ev.pos.y + 1.1, ev.pos.z, this.fastRand() * 6.28, 0xffb703, 2.1, 0.26, -0.28);
             this.spawnBurst(ev.pos.x, ev.pos.y + 1.0, ev.pos.z, 14, 0xffb703, 4.5, 11.5, 0.75, 1.35, 0.44, -14);
           } else if (ev.critTier >= 1) {
@@ -397,21 +422,23 @@ export class VfxPool {
 
         case 'enemy_kill': {
           const isBoss = ev.role === 'stage_boss' || ev.role === 'miniboss' || ev.role === 'final_boss' || ev.role === 'crypt_boss';
-          const burstHex = ev.isExecute ? 0xff2e54 : isBoss ? 0xffd23f : 0xff9f43;
+          // Reward language: warm cream poof + gold sparks (execute keeps its crimson, bosses go full gold)
+          const burstHex = ev.isExecute ? 0xff2e54 : isBoss ? REWARD_GOLD : KILL_CREAM;
           this.spawnBurst(
             ev.pos.x, ev.pos.y + 1.0, ev.pos.z,
-            isBoss ? 28 : 9, burstHex,
-            isBoss ? 5.0 : 3.0, isBoss ? 14.0 : 8.0,
-            isBoss ? 1.0 : 0.6, isBoss ? 2.0 : 1.25,
+            isBoss ? 26 : 7, burstHex,
+            isBoss ? 5.0 : 3.0, isBoss ? 14.0 : 7.5,
+            isBoss ? 1.0 : 0.6, isBoss ? 2.0 : 1.2,
             isBoss ? 0.72 : 0.42, -16,
           );
+          if (!isBoss) this.spawnBurst(ev.pos.x, ev.pos.y + 1.0, ev.pos.z, 3, REWARD_GOLD, 3.0, 7.0, 0.4, 0.7, 0.36, -14);
           this.spawnRing(ev.pos.x, ev.pos.y + 0.3, ev.pos.z, burstHex, 0.5, isBoss ? 8.5 : 2.3, isBoss ? 0.65 : 0.3);
           break;
         }
 
         case 'player_level_up':
-          this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, 0x38f2ff, 2.1, 28.0, 0.85);
-          this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, 0xffe45e, 1.15, 32.0, 0.72);
+          this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, 0x38f2ff, 1.45, 24.0, 0.85);
+          this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, 0xffe45e, 0.8, 28.0, 0.72);
           this.spawnRing(ev.pos.x, ev.pos.y + 0.2, ev.pos.z, 0x38f2ff, 0.8, 7.5, 0.65);
           this.spawnRing(ev.pos.x, ev.pos.y + 0.3, ev.pos.z, 0xffd84d, 0.5, 5.2, 0.52);
           this.spawnBurst(ev.pos.x, ev.pos.y + 1.2, ev.pos.z, 20, 0xffe45e, 3.5, 10.0, 0.65, 1.25, 0.68, -4);
@@ -441,9 +468,10 @@ export class VfxPool {
 
         case 'boss_spawn':
         case 'final_swarm_start':
-          this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, 0xff2644, 3.2, 38.0, 1.15);
-          this.spawnRing(ev.pos.x, ev.pos.y + 0.35, ev.pos.z, 0xff2644, 1.0, 14.0, 0.9);
-          this.spawnBurst(ev.pos.x, ev.pos.y + 2.0, ev.pos.z, 26, 0xff385c, 5.0, 14.0, 1.0, 2.0, 0.8, -8);
+          this.spawnBeam(ev.pos.x, ev.pos.y, ev.pos.z, HAZARD_CRIMSON, 2.2, 34.0, 1.15);
+          this.spawnRing(ev.pos.x, ev.pos.y + 0.35, ev.pos.z, HAZARD_CRIMSON, 1.0, 14.0, 0.9);
+          this.spawnBurst(ev.pos.x, ev.pos.y + 2.0, ev.pos.z, 18, HAZARD_EMBER, 5.0, 14.0, 1.0, 2.0, 0.8, -8);
+          this.spawnBurst(ev.pos.x, ev.pos.y + 1.0, ev.pos.z, 10, HAZARD_CHIP, 4.0, 11.0, 0.9, 1.7, 0.9, -16);
           break;
 
         case 'player_hurt':
@@ -663,6 +691,33 @@ export class VfxPool {
         }
       }
     }
+
+    // 5. Enemy hazard ruptures: one punchy warm-danger burst the moment each telegraph erupts
+    //    (first tick lands at lifeSec + tickTimer; afterwards tickTimer jumps past maxLifeSec).
+    const hazards = state.areaEffects;
+    for (let i = 0; i < hazards.length; i++) {
+      const ae = hazards[i]!;
+      if (ae.ownerIsPlayer) continue;
+      const sum = ae.lifeSec + ae.tickTimer;
+      if (sum <= ae.maxLifeSec + 1e-3) continue;
+      const eruptAt = sum - ae.tickIntervalSec;
+      if (ae.lifeSec - eruptAt > 0.3 || this.hasErupted(ae.id)) continue;
+      this.eruptedIds[this.eruptedCursor] = ae.id;
+      this.eruptedCursor = (this.eruptedCursor + 1) % ERUPT_MEMORY;
+      const wid = ae.weaponId;
+      const isShock = wid.indexOf('Slam') >= 0 || wid.indexOf('Boomer') >= 0;
+      const r = Math.max(1, ae.radius);
+      this.spawnRing(ae.pos.x, ae.pos.y + 0.12, ae.pos.z, isShock ? HAZARD_EMBER : HAZARD_CRIMSON, r * 0.35, r * 1.15, 0.36);
+      this.spawnBurst(ae.pos.x, ae.pos.y + 0.4, ae.pos.z, isShock ? 6 : 9, HAZARD_CHIP, 3.5, 9.5, 0.7, 1.4, 0.6, -18);
+      this.spawnBurst(ae.pos.x, ae.pos.y + 0.6, ae.pos.z, 7, HAZARD_EMBER, 3.0, 8.5, 0.4, 0.8, 0.45, -6);
+    }
+  }
+
+  private hasErupted(id: number): boolean {
+    for (let k = 0; k < ERUPT_MEMORY; k++) {
+      if (this.eruptedIds[k] === id) return true;
+    }
+    return false;
   }
 
   public update(dtSec: number): void {
@@ -708,6 +763,7 @@ export class VfxPool {
       }
       this._mat.compose(this._pos, this._quat, this._scale);
       this.cubeMesh.setMatrixAt(activeCubes, this._mat);
+      this.cubeOutlineMesh.setMatrixAt(activeCubes, this._mat);
 
       this._col.setRGB(this.cColor[i3]!, this.cColor[i3 + 1]!, this.cColor[i3 + 2]!);
       this.cubeMesh.setColorAt(activeCubes, this._col);
@@ -715,7 +771,10 @@ export class VfxPool {
     }
     this.cubeMesh.count = activeCubes;
     this.cubeMesh.visible = activeCubes > 0;
+    this.cubeOutlineMesh.count = activeCubes;
+    this.cubeOutlineMesh.visible = activeCubes > 0;
     if (activeCubes > 0) {
+      this.cubeOutlineMesh.instanceMatrix.needsUpdate = true;
       this.cubeMesh.instanceMatrix.needsUpdate = true;
       if (this.cubeMesh.instanceColor) this.cubeMesh.instanceColor.needsUpdate = true;
     }
@@ -822,6 +881,8 @@ export class VfxPool {
   public dispose(): void {
     this.cubeGeo.dispose();
     this.cubeMat.dispose();
+    this.cubeOutlineGeo.dispose();
+    this.cubeOutlineMat.dispose();
     this.ringGeo.dispose();
     this.ringMat.dispose();
     this.beamGeo.dispose();

@@ -28,6 +28,7 @@ import type { ProceduralTextureId, PropKind } from '../assets/ProceduralLowPolyP
 import {
   createMkTerrainMaterial,
   createMkToonMaterial,
+  setMkTerrainTextures,
   createOutlineMaterial,
   createSmoothOutlineGeometry,
   createTornadoVortexMaterial,
@@ -35,18 +36,31 @@ import {
   setMkToonTexture,
 } from './toonShader';
 import { createCraggySpireGeometry } from '../assets/SculptedMeshes';
+import {
+  CellInstanceField,
+  CulledInstanceBatch,
+  type FieldInstance,
+  type ShadowRegion,
+} from './InstanceCulling';
+import { createGrassTuftGeometryV2, createScatterClusterGeometry } from './GroundDressing';
 
 import {
   sampleDesertTornadoes,
   type DesertTornadoVortex,
 } from '../sim/terrain';
 
-const GRASS_CAPACITY = 11500;
-const GRASS_COUNTS: Record<GrassQuality, number> = {
-  low: 2200,
-  med: 5800,
-  high: GRASS_CAPACITY,
+/** Camera-local dense grass: tufts/m² authored at 'high', quality draws a per-cell fraction. */
+const GRASS_FIELD_DENSITY = 1.05;
+const GRASS_FIELD_MAX_INSTANCES = 72000;
+const GRASS_MAX_VISIBLE = 4200;
+const GRASS_VIEW_RADIUS = 54;
+const GRASS_QUALITY_SCALE: Record<GrassQuality, number> = {
+  low: 0.3,
+  med: 0.62,
+  high: 1.0,
 };
+/** Max distance (m) at which static props are still drawn in the main pass (deep fog beyond). */
+const PROP_MAX_VIEW_DIST = 300;
 const AMBIENT_MOTE_COUNT = 180;
 export const MAX_DESERT_TORNADO_COUNT = 4;
 /** Outer lathe top radius at t=1 (0.85 + 7.8 = 8.65m), used to scale visual radius 1:1 to sim vortex radius. */
@@ -105,96 +119,6 @@ function createLocalRng(seed: number): () => number {
   };
 }
 
-/**
- * Gracefully arched 5-blade 2-segment stylized foliage tuft (9 vertices per blade)
- * so grass curves softly in the breeze and blends seamlessly at the ground root.
- */
-function createGrassTuftGeometry(): THREE.BufferGeometry {
-  const bladeCount = 6;
-  const trisPerBlade = 3; // lower quad (2 tris) + gracefully arched tip (1 tri)
-  const vertsPerBlade = trisPerBlade * 3;
-  const totalVerts = bladeCount * vertsPerBlade;
-
-  const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-  const uvs = new Float32Array(totalVerts * 2);
-  const colors = new Float32Array(totalVerts * 3);
-
-  const rootCol = new THREE.Color(0x4a5950);
-  const midCol = new THREE.Color(0xa6b59f);
-  const tipCol = new THREE.Color(0xf0f7e0);
-
-  let vi = 0;
-  const pushV = (x: number, y: number, z: number, u: number, v: number, c: THREE.Color) => {
-    positions[vi * 3] = x;
-    positions[vi * 3 + 1] = y;
-    positions[vi * 3 + 2] = z;
-    normals[vi * 3] = 0;
-    normals[vi * 3 + 1] = 1;
-    normals[vi * 3 + 2] = 0;
-    uvs[vi * 2] = u;
-    uvs[vi * 2 + 1] = v;
-    colors[vi * 3] = c.r;
-    colors[vi * 3 + 1] = c.g;
-    colors[vi * 3 + 2] = c.b;
-    vi++;
-  };
-
-  for (let b = 0; b < bladeCount; b++) {
-    const angle = (b / bladeCount) * Math.PI * 2 + (b % 2 === 1 ? 0.34 : 0);
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    const halfW = 0.095;
-    const midW = 0.055;
-    const h = 0.38 + (b % 3) * 0.09;
-    const hMid = h * 0.58;
-    const leanMid = 0.11;
-    const leanTip = 0.30;
-
-    const bx = cos * 0.11;
-    const bz = sin * 0.11;
-    const px = -sin;
-    const pz = cos;
-
-    const rLx = bx - px * halfW;
-    const rLz = bz - pz * halfW;
-    const rRx = bx + px * halfW;
-    const rRz = bz + pz * halfW;
-
-    const mCx = bx + cos * leanMid;
-    const mCz = bz + sin * leanMid;
-    const mLx = mCx - px * midW;
-    const mLz = mCz - pz * midW;
-    const mRx = mCx + px * midW;
-    const mRz = mCz + pz * midW;
-
-    const tx = bx + cos * leanTip;
-    const tz = bz + sin * leanTip;
-
-    // Lower quad (2 triangles)
-    pushV(rLx, 0, rLz, 0, 0, rootCol);
-    pushV(rRx, 0, rRz, 1, 0, rootCol);
-    pushV(mLx, hMid, mLz, 0.15, 0.55, midCol);
-
-    pushV(rRx, 0, rRz, 1, 0, rootCol);
-    pushV(mRx, hMid, mRz, 0.85, 0.55, midCol);
-    pushV(mLx, hMid, mLz, 0.15, 0.55, midCol);
-
-    // Arched sunlit tip (1 triangle)
-    pushV(mLx, hMid, mLz, 0.15, 0.55, midCol);
-    pushV(mRx, hMid, mRz, 0.85, 0.55, midCol);
-    pushV(tx, h, tz, 0.5, 1.0, tipCol);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeBoundingSphere();
-  return geo;
-}
-
 interface TerrainColorPalette {
   flatLow: number;
   flatMid: number;
@@ -205,6 +129,9 @@ interface TerrainColorPalette {
   aoTint: number;
   detailTexture: ProceduralTextureId;
   cliffTexture: ProceduralTextureId;
+  /** World meters per ground texture tile (crisp pixel texel density, anti-tiled in the shader). */
+  groundTileMeters?: number;
+  cliffTileMeters?: number;
   grassRoot: number;
   grassTip: number;
   grassDensityScale: number;
@@ -297,15 +224,17 @@ function getTerrainPalette(mapId: MapId, tier: MapTier): TerrainColorPalette {
   }
 
   if (mapId === 'FinalBossMap') {
-    // FinalBossMap: Weathered stepped sandstone/volcanic stone battle arena under crimson boss sky!
+    // FinalBossMap: carved obsidian/basalt colosseum (dark value floor so gold inlays, magma & combatants pop)
     return {
-      flatLow: 0x99653c,
-      flatMid: 0xb87e4a,
-      flatHigh: 0xd49a5d,
-      slopeRim: 0x80422b,
-      cliffLow: 0x54261f,
-      cliffHigh: 0x78392a,
-      aoTint: 0x301212,
+      flatLow: 0x3b2a33,
+      flatMid: 0x4a323b,
+      flatHigh: 0x5a3c42,
+      slopeRim: 0x4a2a28,
+      cliffLow: 0x2a1a1e,
+      cliffHigh: 0x452628,
+      aoTint: 0x120a0d,
+      groundTileMeters: 7,
+      cliffTileMeters: 7,
       detailTexture: 'terrain_citadel',
       cliffTexture: 'desert_sandstone',
       grassRoot: 0x421c5e,
@@ -406,7 +335,11 @@ export class TerrainMeshBuilder {
   private readonly brazierLights: BrazierLightPoint[] = [];
   private readonly brazierFlames: THREE.Mesh[] = [];
   private currentSeed = 1;
-  private currentGrassMaxPlaced = 0;
+  /** Frustum/shadow-compacted static prop batches (trees, towers, ruins, rocks). */
+  private readonly propBatches: CulledInstanceBatch[] = [];
+  /** Camera-local ground dressing fields (grass + biome scatter). */
+  private grassField: CellInstanceField | null = null;
+  private readonly scatterFields: CellInstanceField[] = [];
 
   private readonly disposableGeometries: THREE.BufferGeometry[] = [];
   private readonly disposableMaterials: THREE.Material[] = [];
@@ -516,10 +449,30 @@ export class TerrainMeshBuilder {
 
   public setGrassQuality(quality: GrassQuality): void {
     this.currentGrassQuality = quality;
-    if (this.grassMesh) {
-      const palette = getTerrainPalette(this.currentMapId, this.currentMapTier);
-      const scaledTarget = Math.floor(GRASS_COUNTS[quality] * palette.grassDensityScale);
-      this.grassMesh.count = palette.showGrass ? Math.min(this.currentGrassMaxPlaced, scaledTarget) : 0;
+    if (this.grassField) this.grassField.setDensityScale(GRASS_QUALITY_SCALE[quality]);
+    const scatterScale = quality === 'low' ? 0.45 : quality === 'med' ? 0.75 : 1.0;
+    for (let i = 0; i < this.scatterFields.length; i++) this.scatterFields[i]!.setDensityScale(scatterScale);
+  }
+
+  /**
+   * Per-frame zero-allocation visibility compaction for static props (main pass + shadow pass subsets)
+   * and camera-local ground dressing.
+   */
+  public updateVisibility(
+    frustum: THREE.Frustum,
+    camX: number,
+    camZ: number,
+    fx: number,
+    fy: number,
+    fz: number,
+    shadow: ShadowRegion,
+  ): void {
+    for (let i = 0; i < this.propBatches.length; i++) {
+      this.propBatches[i]!.update(frustum, camX, camZ, PROP_MAX_VIEW_DIST, shadow);
+    }
+    if (this.grassField) this.grassField.update(frustum, camX, camZ, fx, fy, fz);
+    for (let i = 0; i < this.scatterFields.length; i++) {
+      this.scatterFields[i]!.update(frustum, camX, camZ, fx, fy, fz);
     }
   }
 
@@ -550,12 +503,11 @@ export class TerrainMeshBuilder {
   public refreshTextures(): void {
     if (this.terrainMat) {
       const pal = getTerrainPalette(this.currentMapId, this.currentMapTier);
-      setMkToonTexture(this.terrainMat, this.assets.getTexture(pal.detailTexture));
-      const uCliff = this.terrainMat.uniforms.uCliffMap;
-      const uHasCliff = this.terrainMat.uniforms.uHasCliffMap;
-      const cliffTex = this.assets.getTexture(pal.cliffTexture);
-      if (uCliff) uCliff.value = cliffTex;
-      if (uHasCliff) uHasCliff.value = cliffTex ? 1.0 : 0.0;
+      setMkTerrainTextures(
+        this.terrainMat,
+        this.assets.getTexture(pal.detailTexture),
+        this.assets.getTexture(pal.cliffTexture),
+      );
     }
     if (this.railMat) {
       setMkToonTexture(this.railMat, this.assets.getTexture('rail_energy'));
@@ -1010,6 +962,8 @@ export class TerrainMeshBuilder {
               : 0xc2f7ff,
       biomeMode,
       arenaRadius: terrain.arenaRadius,
+      groundTileMeters: palette.groundTileMeters,
+      cliffTileMeters: palette.cliffTileMeters,
     });
     this.terrainMat = mat;
 
@@ -1354,15 +1308,15 @@ export class TerrainMeshBuilder {
         dummy.updateMatrix();
         transforms.push(dummy.matrix.clone());
 
-        // Grounded directional contact shadow slightly offset away from the sun!
+        // Tight grounded contact-occlusion pad right under the prop (real sun shadows do the cast part)
         if (shadowRadius > 0) {
-          const sx = x - 0.55 * sc;
-          const sz = z - 0.38 * sc;
+          const sx = x;
+          const sz = z;
           const sSample = terrain.sample(sx, sz);
           shadowNorm.set(sSample.normal.x, sSample.normal.y, sSample.normal.z).normalize();
           shadowDummy.position.set(sx, sSample.height + 0.055, sz);
           shadowDummy.quaternion.setFromUnitVectors(shadowUp, shadowNorm);
-          const sRad = shadowRadius * sc;
+          const sRad = shadowRadius * sc * 0.62;
           shadowDummy.scale.set(sRad, 1, sRad);
           shadowDummy.updateMatrix();
           shadowTransforms.push(shadowDummy.matrix.clone());
@@ -1393,6 +1347,9 @@ export class TerrainMeshBuilder {
       outMesh.instanceMatrix.needsUpdate = true;
       mesh.frustumCulled = false;
       outMesh.frustumCulled = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.propBatches.push(new CulledInstanceBatch(mesh, outMesh, transforms, pair.geometry));
 
       this.staticGroup.add(mesh, outMesh);
       this.disposableMaterials.push(mat, outMat);
@@ -1421,9 +1378,9 @@ export class TerrainMeshBuilder {
 
         if (p.shadowR > 0) {
           shadowNorm.set(s.normal.x, s.normal.y, s.normal.z).normalize();
-          shadowDummy.position.set(wx - 0.8 * p.scale, s.height + 0.06, wz - 0.6 * p.scale);
+          shadowDummy.position.set(wx, s.height + 0.06, wz);
           shadowDummy.quaternion.setFromUnitVectors(shadowUp, shadowNorm);
-          shadowDummy.scale.set(p.shadowR * p.scale, 1, p.shadowR * p.scale);
+          shadowDummy.scale.set(p.shadowR * p.scale * 0.62, 1, p.shadowR * p.scale * 0.62);
           shadowDummy.updateMatrix();
           shadowTransforms.push(shadowDummy.matrix.clone());
         }
@@ -1447,6 +1404,9 @@ export class TerrainMeshBuilder {
       outMesh.instanceMatrix.needsUpdate = true;
       mesh.frustumCulled = false;
       outMesh.frustumCulled = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.propBatches.push(new CulledInstanceBatch(mesh, outMesh, transforms, pair.geometry));
       this.staticGroup.add(mesh, outMesh);
       this.disposableMaterials.push(mat, outMat);
     };
@@ -1545,7 +1505,7 @@ export class TerrainMeshBuilder {
       const shMat = new THREE.MeshBasicMaterial({
         map: getSoftContactShadowTexture(),
         transparent: true,
-        opacity: mapId === 'Graveyard' || mapId === 'FinalBossMap' ? 0.52 : 0.62,
+        opacity: mapId === 'Graveyard' || mapId === 'FinalBossMap' ? 0.38 : 0.42,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
@@ -1569,63 +1529,145 @@ export class TerrainMeshBuilder {
     rng: () => number,
     quality: GrassQuality,
   ): void {
-    const geo = createGrassTuftGeometry();
-    const mat = createMkToonMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      side: THREE.DoubleSide,
-      windStrength: this.currentMapId === 'Desert' ? 0.36 : 0.28,
-      rimStrength: 0.22,
-      rimColor: palette.grassTip,
-    });
-
-    const inst = new THREE.InstancedMesh(geo, mat, GRASS_CAPACITY);
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-    const cA = new THREE.Color(palette.grassRoot);
-    const cB = new THREE.Color(palette.grassTip);
-
+    const mapId = this.currentMapId;
     const maxR = Math.max(30, terrain.arenaRadius - 4);
-    const maxCap = Math.min(GRASS_CAPACITY, Math.ceil(GRASS_CAPACITY * Math.max(0.1, palette.grassDensityScale)));
-    let placed = 0;
-    let attempts = 0;
+    const bounds = { minX: -maxR, minZ: -maxR, maxX: maxR, maxZ: maxR };
 
-    while (placed < maxCap && attempts < maxCap * 4) {
-      attempts++;
-      const angle = rng() * Math.PI * 2;
-      const r = Math.sqrt(rng()) * maxR;
-      // Keep the immediate spawn sanctuary plinth clean so grass never clips Fox's boots on Title Screen!
-      if (r < 4.4) continue;
-      const x = Math.cos(angle) * r;
-      const z = Math.sin(angle) * r;
-      const sample = terrain.sample(x, z);
-      if (!sample.inBounds || sample.slopeAngleRad > 0.36) continue;
-
-      const scaleXZ = 0.68 + rng() * 0.65;
-      const scaleY = (this.currentMapId === 'Desert' ? 0.52 : 0.65) + rng() * 0.72;
-      dummy.position.set(x, sample.height - 0.04, z);
-      dummy.rotation.set(0, rng() * Math.PI * 2, 0);
-      dummy.scale.set(scaleXZ, scaleY, scaleXZ);
-      dummy.updateMatrix();
-
-      inst.setMatrixAt(placed, dummy.matrix);
-      color.copy(cA).lerp(cB, 0.32 + rng() * 0.62);
-      inst.setColorAt(placed, color);
-      placed++;
+    // ---- 1. Dense camera-local multi-blade wind-swayed grass (respects Grass Quality) ----
+    if (palette.showGrass && palette.grassDensityScale > 0) {
+      const geo = createGrassTuftGeometryV2();
+      const mat = createMkToonMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        windStrength: mapId === 'Desert' ? 0.34 : 0.26,
+        rimStrength: 0.2,
+        rimColor: palette.grassTip,
+        grassFadeDistance: GRASS_VIEW_RADIUS,
+      });
+      const cA = new THREE.Color(palette.grassRoot);
+      const cB = new THREE.Color(palette.grassTip);
+      const tmp = new THREE.Color();
+      const density = GRASS_FIELD_DENSITY * Math.min(1.2, palette.grassDensityScale / 0.28);
+      const instances: FieldInstance[] = [];
+      const cell = 2.0;
+      const perCell = cell * cell * density;
+      for (let gz = bounds.minZ; gz < bounds.maxZ && instances.length < GRASS_FIELD_MAX_INSTANCES; gz += cell) {
+        for (let gx = bounds.minX; gx < bounds.maxX && instances.length < GRASS_FIELD_MAX_INSTANCES; gx += cell) {
+          // Organic clumping: some cells lush, some bare (no uniform carpet)
+          const clump = Math.sin(gx * 0.11 + Math.sin(gz * 0.07) * 2.0) * Math.cos(gz * 0.09 - gx * 0.03);
+          const n = Math.floor(perCell * (0.55 + clump * 0.65 + rng() * 0.4) + rng());
+          for (let k = 0; k < n; k++) {
+            const x = gx + rng() * cell;
+            const z = gz + rng() * cell;
+            const r = Math.hypot(x, z);
+            // Keep the spawn plinth clean so grass never clips the hero on the Title Screen
+            if (r < 4.4 || r > maxR) continue;
+            const sample = terrain.sample(x, z);
+            if (!sample.inBounds || sample.slopeAngleRad > 0.38) continue;
+            if (mapId === 'Graveyard') {
+              // Keep cobblestone avenues clear of turf
+              const lx = Math.abs((((x + 10) % 20) + 20) % 20 - 10);
+              const lz = Math.abs((((z + 10) % 20) + 20) % 20 - 10);
+              if (lx > 7.6 || lz > 7.6) continue;
+            }
+            tmp.copy(cA).lerp(cB, 0.28 + rng() * 0.66);
+            const s = 0.7 + rng() * 0.6;
+            instances.push({
+              x,
+              y: sample.height - 0.04,
+              z,
+              rotY: rng() * Math.PI * 2,
+              sx: s,
+              sy: (mapId === 'Desert' ? 0.55 : 0.72) + rng() * 0.7,
+              sz: s,
+              r: tmp.r,
+              g: tmp.g,
+              b: tmp.b,
+            });
+          }
+        }
+      }
+      const field = new CellInstanceField(geo, mat, instances, bounds, {
+        cellSize: 8,
+        viewRadius: GRASS_VIEW_RADIUS,
+        nearRadius: 16,
+        farFraction: 0.22,
+        maxVisible: GRASS_MAX_VISIBLE,
+      });
+      field.setDensityScale(GRASS_QUALITY_SCALE[quality]);
+      field.mesh.receiveShadow = true;
+      this.grassField = field;
+      this.grassMesh = field.mesh;
+      this.grassMat = mat;
+      this.staticGroup.add(field.mesh);
+      this.disposableGeometries.push(geo);
+      this.disposableMaterials.push(mat);
     }
 
-    this.currentGrassMaxPlaced = placed;
-    const targetCount = Math.floor(GRASS_COUNTS[quality] * palette.grassDensityScale);
-    inst.count = palette.showGrass ? Math.min(placed, targetCount) : 0;
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    inst.frustumCulled = false;
-
-    this.grassMesh = inst;
-    this.grassMat = mat;
-    this.staticGroup.add(inst);
-    this.disposableGeometries.push(geo);
-    this.disposableMaterials.push(mat);
+    // ---- 2. Biome ground scatter: wildflowers/mushrooms, pebbles/bones/twigs, cactus nubs, rubble ----
+    const scatterKinds: Array<{ variant: 0 | 1; density: number }> =
+      mapId === 'FinalBossMap'
+        ? [{ variant: 1, density: 0.018 }]
+        : [
+            { variant: 0, density: mapId === 'Desert' ? 0.03 : 0.07 },
+            { variant: 1, density: 0.04 },
+          ];
+    for (const kind of scatterKinds) {
+      const geo = createScatterClusterGeometry(mapId, this.currentMapTier, kind.variant);
+      const mat = createMkToonMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        rimStrength: 0.25,
+        emissive: mapId === 'Graveyard' && kind.variant === 0 ? 0x2ee6c8 : 0x000000,
+        emissiveIntensity: mapId === 'Graveyard' && kind.variant === 0 ? 0.18 : 0,
+      });
+      const instances: FieldInstance[] = [];
+      const area = Math.PI * maxR * maxR;
+      const target = Math.min(9000, Math.floor(area * kind.density));
+      let attempts = 0;
+      while (instances.length < target && attempts < target * 3) {
+        attempts++;
+        const ang = rng() * Math.PI * 2;
+        const r = 5 + Math.sqrt(rng()) * (maxR - 5);
+        const x = Math.cos(ang) * r;
+        const z = Math.sin(ang) * r;
+        const sample = terrain.sample(x, z);
+        if (!sample.inBounds || sample.slopeAngleRad > 0.34) continue;
+        const s = 0.75 + rng() * 0.6;
+        const tint = 0.88 + rng() * 0.2;
+        instances.push({
+          x,
+          y: sample.height - 0.02,
+          z,
+          rotY: rng() * Math.PI * 2,
+          sx: s,
+          sy: s * (0.85 + rng() * 0.3),
+          sz: s,
+          r: tint,
+          g: tint,
+          b: tint,
+        });
+      }
+      if (instances.length === 0) {
+        geo.dispose();
+        mat.dispose();
+        continue;
+      }
+      const field = new CellInstanceField(geo, mat, instances, bounds, {
+        cellSize: 10,
+        viewRadius: 62,
+        nearRadius: 26,
+        farFraction: 0.35,
+        maxVisible: 900,
+      });
+      field.mesh.receiveShadow = true;
+      this.scatterFields.push(field);
+      this.staticGroup.add(field.mesh);
+      this.disposableGeometries.push(geo);
+      this.disposableMaterials.push(mat);
+    }
+    this.setGrassQuality(quality);
   }
 
   /**
@@ -1868,6 +1910,9 @@ export class TerrainMeshBuilder {
     this.terrainMat = null;
     this.grassMesh = null;
     this.grassMat = null;
+    this.propBatches.length = 0;
+    this.grassField = null;
+    this.scatterFields.length = 0;
     this.magmaRimMat = null;
     this.ambientMotesMesh = null;
     this.desertTornadoes.length = 0;

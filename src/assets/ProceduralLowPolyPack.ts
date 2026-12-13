@@ -25,14 +25,12 @@ import {
   createOutlineMaterial,
   createSmoothOutlineGeometry,
 } from '../render/toonShader';
+import { createEnergyBarrierMaterial } from '../render/CombatFxShaders';
 import {
   buildAllPainterlyTextures,
   type PainterlyTextureId,
 } from './PainterlyTextures';
 import {
-  buildSculptedArmParts,
-  buildSculptedCapeParts,
-  buildSculptedLegParts,
   createCalligraphicSlashGeometry,
   createCraggySpireGeometry,
   createSandstoneArchGeometry,
@@ -40,6 +38,32 @@ import {
   extrudePolyPart,
   lathePart,
 } from './SculptedMeshes';
+import { buildStylizedHero, type HeroBuildContext } from './StylizedHeroParts';
+import { buildOakTreeParts, buildPineTreeParts } from './LeadPropMeshes';
+import {
+  beeParts,
+  bigBobRigParts,
+  boomerSpiderParts,
+  cactusParts,
+  calciumDadParts,
+  entRigParts,
+  floatingSkullParts,
+  frogParts,
+  ghostParts,
+  goblinBruteParts,
+  goblinParts,
+  golemParts,
+  mummyParts,
+  pharaohRigParts,
+  scorpionParts,
+  skeletonParts,
+  slimeParts,
+  tumbleboneParts,
+  undeadParts,
+  warBoarParts,
+  wispParts,
+  type GhostKind,
+} from './StylizedCreatureParts';
 
 // ============================================================================
 // HIGH-RESOLUTION PAINTERLY PROCEDURAL TEXTURES (128x128 & 256x256 NearestFilter)
@@ -264,7 +288,7 @@ const CHARACTER_PALETTES: Record<CharacterId, CharacterStylePalette> = {
   Fox: { primary: 0xf27127, secondary: 0x2e8555, accent: 0xfff1d6, skin: 0xf58438, boots: 0x452d24, weapon: 0x7d4c2a, weaponGlow: 0xff8b1f, scale: 1.0 },
   Calcium: { primary: 0xf5f0de, secondary: 0x232a3b, accent: 0xff3b5c, skin: 0xf7f2e1, boots: 0x3ad5ff, weapon: 0xfcf9ed, weaponGlow: 0xffe89e, scale: 1.0 },
   SirOofie: { primary: 0xd0d9e3, secondary: 0x3b4454, accent: 0xf0be3c, skin: 0x6c7a8f, boots: 0x454f5e, weapon: 0xe3ecf5, weaponGlow: 0x7df9ff, scale: 1.06 },
-  Megachad: { primary: 0xe6a67c, secondary: 0x1d2333, accent: 0xffd23f, skin: 0xebae86, boots: 0x252c40, weapon: 0xffd23f, weaponGlow: 0xffd84d, scale: 1.32 },
+  Megachad: { primary: 0xe6a67c, secondary: 0x1d2333, accent: 0xffd23f, skin: 0xebae86, boots: 0x252c40, weapon: 0xffd23f, weaponGlow: 0xffd84d, scale: 1.42 },
   Amog: { primary: 0xd93838, secondary: 0x3b2a54, accent: 0x8cff3b, skin: 0x73e069, boots: 0x2a2438, weapon: 0x8cff3b, weaponGlow: 0xaaff00, scale: 1.0 },
   Athena: { primary: 0xf4f1e6, secondary: 0x2a7de0, accent: 0xffd24c, skin: 0xf5cba7, boots: 0xd4a437, weapon: 0xffdf6b, weaponGlow: 0x70e4ff, scale: 1.02 },
   Bandit: { primary: 0x342c42, secondary: 0xa8243a, accent: 0xffc43d, skin: 0xe8ba95, boots: 0x211a2b, weapon: 0xd8dee9, weaponGlow: 0xff4d6d, scale: 0.98 },
@@ -357,6 +381,9 @@ function attachOutlinedParts(
   geometriesToDispose.push(geo, outGeo);
 
   const mesh = new THREE.Mesh(geo, toonMat);
+  // Opaque rig parts cast & receive the real directional sun shadow map (Sprint 3A).
+  mesh.castShadow = !toonMat.transparent;
+  mesh.receiveShadow = true;
   const outline = new THREE.Mesh(outGeo, outlineMat);
   mesh.add(outline);
   parent.add(mesh);
@@ -639,1463 +666,74 @@ export class ProceduralLowPolyPack implements IAssetPack {
     const add = (parent: THREE.Object3D, parts: readonly ColoredPartSpec[]) =>
       attachOutlinedParts(parent, parts, mainMat, outlineMat, outlineMeshes, geometriesToDispose);
 
-    const addGlowOrb = (parent: THREE.Object3D, geo: THREE.BufferGeometry, pos: V3) => {
-      const outGeo = createSmoothOutlineGeometry(geo);
-      geometriesToDispose.push(geo, outGeo);
-      const m = new THREE.Mesh(geo, glowMat);
-      m.position.set(pos[0], pos[1], pos[2]);
-      const o = new THREE.Mesh(outGeo, outlineMat);
-      m.add(o);
-      parent.add(m);
-      outlineMeshes.push(o);
-      return m;
-    };
-
-    const attachStdLimbs = (
-      armCol: number,
-      handCol: number,
-      legCol: number,
-      bootCol: number,
-      armX = 0.40,
-      legX = 0.17,
-      hipY = 0.74,
-      shoulderY = 1.40,
-    ) => {
-      const effHipY = Math.max(0.74, hipY);
-      const effShoulderY = Math.max(1.36, shoulderY);
-      leftArm.position.set(-armX, effShoulderY, 0);
-      rightArm.position.set(armX, effShoulderY, 0);
-      leftLeg.position.set(-legX, effHipY, 0);
-      rightLeg.position.set(legX, effHipY, 0);
-      bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-      add(leftArm, buildSculptedArmParts(pal.secondary, armCol, pal.accent, handCol, -1));
-      add(rightArm, buildSculptedArmParts(pal.secondary, armCol, pal.accent, handCol, 1));
-      add(leftLeg, buildSculptedLegParts(legCol, pal.accent, pal.secondary, bootCol));
-      add(rightLeg, buildSculptedLegParts(legCol, pal.accent, pal.secondary, bootCol));
+    const ctx: HeroBuildContext = {
+      characterId,
+      pal,
+      root,
+      bodyPivot,
+      headPivot,
+      leftArm,
+      rightArm,
+      leftLeg,
+      rightLeg,
+      weaponPivot,
+      add,
+      addGlow: (parent, parts) => {
+        const geo = mergeColoredParts(parts);
+        const outGeo = createSmoothOutlineGeometry(geo);
+        geometriesToDispose.push(geo, outGeo);
+        const m = new THREE.Mesh(geo, glowMat);
+        const o = new THREE.Mesh(outGeo, outlineMat);
+        m.add(o);
+        parent.add(m);
+        outlineMeshes.push(o);
+        return m;
+      },
+      addHat: (parts, headTopY, s = 1, z = 0) => {
+        // Hats are authored around a ~0.3 radius head at y=0; re-fit them per hero head.
+        const hat: ColoredPartSpec[] = [];
+        addHatParts(hat, hatId, 0);
+        for (const p of hat) {
+          const pp = p.pos ?? [0, 0, 0];
+          const ps = p.scale ?? [1, 1, 1];
+          parts.push({
+            geo: p.geo,
+            color: p.color,
+            rot: p.rot,
+            pos: [pp[0] * s, headTopY + pp[1] * s, pp[2] * s + z],
+            scale: [ps[0] * s, ps[1] * s, ps[2] * s],
+          });
+        }
+      },
+      addDicePips: addDicePipCluster,
+      trackGeometry: (g) => {
+        geometriesToDispose.push(g);
+      },
+      trackToonMaterial: (m) => {
+        toonMaterials.push(m);
+      },
+      tailPivot: null,
+      capePivot: null,
+      boardPivot: null,
+      wheelPivots,
+      leftWingPivot: null,
+      rightWingPivot: null,
+      auraRing: null,
+      hoverMode: 'none',
     };
 
     root.add(bodyPivot);
     bodyPivot.scale.setScalar(pal.scale);
 
-    switch (characterId) {
-      case 'Fox': {
-        // SCULPTED MYTHIC FOX PYRO-RANGER (Hero Showcase Flagship!)
-        add(bodyPivot, [
-          // Sculpted hourglass heroic tunic & flared ranger skirt
-          lathePart(
-            [
-              [0.48, 0.52],
-              [0.42, 0.72],
-              [0.31, 0.94],
-              [0.39, 1.30],
-              [0.35, 1.44],
-              [0.24, 1.50],
-            ],
-            10,
-            pal.secondary,
-          ),
-          // Gold-hemmed front tabard banner strip
-          extrudePolyPart(
-            [
-              [-0.14, 0.48],
-              [0.14, 0.48],
-              [0.11, 0.86],
-              [-0.11, 0.86],
-            ],
-            0.06,
-            0.014,
-            0x1c5939,
-            [0, 0, 0.38],
-            [-0.08, 0, 0],
-          ),
-          extrudePolyPart(
-            [
-              [-0.15, 0.45],
-              [0.15, 0.45],
-              [0.14, 0.52],
-              [-0.14, 0.52],
-            ],
-            0.07,
-            0.01,
-            0xf5c542,
-            [0, 0, 0.39],
-            [-0.08, 0, 0],
-          ),
-          // Sculpted leather waist belt + forged brass buckle + hip potion pouch
-          lathePart(
-            [
-              [0.34, 0.82],
-              [0.37, 0.90],
-              [0.34, 0.98],
-            ],
-            10,
-            0x4a291a,
-          ),
-          box(0.18, 0.16, 0.11, 0xf5c542, [0, 0.90, 0.35]),
-          octa(0.06, 0xff5a1f, [0, 0.90, 0.42]),
-          box(0.16, 0.20, 0.14, 0x6b3e26, [-0.34, 0.82, 0.12], [0, 0.3, 0.12]),
-          // Diagonal leather bandolier strap across chest
-          box(0.11, 0.68, 0.44, 0x4a291a, [0, 1.18, 0.02], [0, 0, 0.62]),
-          // Layered sculpted shoulder mantle & plush cream fur ruff collar (bottom-to-top for true outward Lathe normals!)
-          lathePart(
-            [
-              [0.40, 1.24],
-              [0.50, 1.32],
-              [0.44, 1.46],
-              [0.24, 1.54],
-            ],
-            10,
-            0x2d784f,
-          ),
-          lathePart(
-            [
-              [0.22, 1.34],
-              [0.32, 1.36],
-              [0.36, 1.48],
-              [0.20, 1.56],
-            ],
-            9,
-            pal.accent,
-            [0, 0.02, 0.06],
-          ),
-          // Gilded ranger collar brooch
-          octa(0.095, 0xffd24c, [0, 1.40, 0.36]),
-        ]);
-
-        // Dramatic billowing split-tail ranger cape behind Fox!
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.44, -0.26);
-        bodyPivot.add(capePivot);
-        add(capePivot, buildSculptedCapeParts(0x1e5c3c, 0xf5c542, 0.86, 1.12));
-
-        // Trimmer athletic Fox head proportions matching heroic Valheim/PS1 anatomy!
-        headPivot.position.set(0, 1.56, 0.03);
-        headPivot.scale.setScalar(0.86);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          // Smoother 14-segment sculpted fox cranium
-          lathePart(
-            [
-              [0.14, 0.02],
-              [0.34, 0.12],
-              [0.41, 0.27],
-              [0.36, 0.43],
-              [0.24, 0.53],
-              [0.08, 0.58],
-            ],
-            14,
-            pal.primary,
-            [0, 0, 0],
-            undefined,
-            [1.08, 1.0, 0.98],
-          ),
-          // Clean symmetric sweeping cream cheek tufts hugging lower jawline
-          extrudePolyPart(
-            [
-              [0.0, 0.0],
-              [0.02, 0.14],
-              [-0.16, 0.16],
-              [-0.22, 0.04],
-            ],
-            0.09,
-            0.02,
-            pal.accent,
-            [-0.20, 0.10, 0.10],
-            [0, -0.24, -0.26],
-          ),
-          extrudePolyPart(
-            [
-              [0.0, 0.0],
-              [0.22, 0.04],
-              [0.16, 0.16],
-              [-0.02, 0.14],
-            ],
-            0.09,
-            0.02,
-            pal.accent,
-            [0.20, 0.10, 0.10],
-            [0, 0.24, 0.26],
-          ),
-          // Smooth tapered fox muzzle + clean cream muzzle-underbelly + dark glossy nose
-          lathePart(
-            [
-              [0.21, 0.0],
-              [0.16, 0.18],
-              [0.105, 0.34],
-              [0.055, 0.45],
-            ],
-            10,
-            pal.primary,
-            [0, 0.22, 0.20],
-            [Math.PI * 0.52, 0, 0],
-          ),
-          lathePart(
-            [
-              [0.17, 0.0],
-              [0.12, 0.16],
-              [0.06, 0.34],
-            ],
-            8,
-            pal.accent,
-            [0, 0.15, 0.24],
-            [Math.PI * 0.52, 0, 0],
-          ),
-          octa(0.064, 0x0b0a12, [0, 0.20, 0.65]),
-          // Dramatic sculpted notched fox ears with cream inner fuzz & obsidian tips!
-          extrudePolyPart(
-            [
-              [-0.14, 0.0],
-              [0.12, 0.0],
-              [0.04, 0.48],
-              [-0.06, 0.34],
-              [-0.12, 0.24],
-            ],
-            0.09,
-            0.018,
-            pal.primary,
-            [-0.23, 0.44, -0.02],
-            [0.08, -0.18, 0.28],
-          ),
-          extrudePolyPart(
-            [
-              [-0.07, 0.04],
-              [0.06, 0.04],
-              [0.02, 0.30],
-            ],
-            0.05,
-            0.01,
-            pal.accent,
-            [-0.22, 0.46, 0.03],
-            [0.08, -0.18, 0.28],
-          ),
-          cone(0.075, 0.20, 5, 0x100e18, [-0.34, 0.86, 0.0], [0.08, 0, 0.28]),
-          extrudePolyPart(
-            [
-              [-0.12, 0.0],
-              [0.14, 0.0],
-              [0.12, 0.24],
-              [0.06, 0.34],
-              [-0.04, 0.48],
-            ],
-            0.09,
-            0.018,
-            pal.primary,
-            [0.23, 0.44, -0.02],
-            [0.08, 0.18, -0.28],
-          ),
-          extrudePolyPart(
-            [
-              [-0.06, 0.04],
-              [0.07, 0.04],
-              [-0.02, 0.30],
-            ],
-            0.05,
-            0.01,
-            pal.accent,
-            [0.22, 0.46, 0.03],
-            [0.08, 0.18, -0.28],
-          ),
-          cone(0.075, 0.20, 5, 0x100e18, [0.34, 0.86, 0.0], [0.08, 0, -0.28]),
-          // Clean bold angled eyebrows + crisp glowing amber-gold irises proudly seated on face!
-          box(0.16, 0.042, 0.07, 0x100b14, [-0.165, 0.385, 0.37], [0, 0.24, -0.24]),
-          box(0.16, 0.042, 0.07, 0x100b14, [0.165, 0.385, 0.37], [0, -0.24, 0.24]),
-          box(0.12, 0.105, 0.045, 0x0b0912, [-0.16, 0.315, 0.37], [0, 0.24, -0.06]),
-          box(0.12, 0.105, 0.045, 0x0b0912, [0.16, 0.315, 0.37], [0, -0.24, 0.06]),
-          box(0.082, 0.076, 0.052, 0xffd23f, [-0.155, 0.315, 0.38], [0, 0.24, 0]),
-          box(0.082, 0.076, 0.052, 0xffd23f, [0.155, 0.315, 0.38], [0, -0.24, 0]),
-          box(0.026, 0.062, 0.060, 0x0b0912, [-0.152, 0.315, 0.385], [0, 0.24, 0]),
-          box(0.026, 0.062, 0.060, 0x0b0912, [0.152, 0.315, 0.385], [0, -0.24, 0]),
-          box(0.026, 0.028, 0.065, 0xffffff, [-0.135, 0.334, 0.39]),
-          box(0.026, 0.028, 0.065, 0xffffff, [0.175, 0.334, 0.39]),
-        ];
-        addHatParts(head, hatId, 0.60);
-        add(headPivot, head);
-
-        // Plush multi-segmented sweeping fox tail with cream flame-tip!
-        tailPivot = new THREE.Group();
-        tailPivot.position.set(0, 0.78, -0.34);
-        bodyPivot.add(tailPivot);
-        add(tailPivot, [
-          lathePart(
-            [
-              [0.09, 0.0],
-              [0.24, 0.30],
-              [0.28, 0.56],
-              [0.18, 0.80],
-            ],
-            8,
-            pal.primary,
-            [0, 0.02, -0.04],
-            [-1.25, 0, 0],
-          ),
-          lathePart(
-            [
-              [0.20, 0.76],
-              [0.16, 0.96],
-              [0.02, 1.18],
-            ],
-            8,
-            pal.accent,
-            [0, 0.02, -0.04],
-            [-1.25, 0, 0],
-          ),
-        ]);
-
-        attachStdLimbs(pal.primary, pal.boots, 0x264d36, pal.boots, 0.41, 0.17, 0.74, 1.40);
-
-        // Fire Staff cleanly held in Fox's athletic hand!
-        weaponPivot.position.set(0.04, -0.58, 0.14);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          // Tapered carved hardwood staff with bronze wrap collars
-          lathePart(
-            [
-              [0.03, -0.68],
-              [0.06, -0.58],
-              [0.048, 0.15],
-              [0.068, 1.12],
-              [0.11, 1.24],
-              [0.06, 1.32],
-            ],
-            8,
-            pal.weapon,
-            [0, 0.25, 0.14],
-            [0.20, 0, 0],
-          ),
-          // Bronze grip rings & pommel cap
-          cyl(0.072, 0.072, 0.16, 8, 0xd49b2a, [0, 0.25, 0.14], [0.20, 0, 0]),
-          cyl(0.095, 0.075, 0.14, 8, 0xf5c542, [0, 1.34, 0.36], [0.20, 0, 0]),
-          // Sculpted twin gilded crescent cradle horns holding the fire orb!
-          extrudePolyPart(
-            [
-              [-0.06, 0.0],
-              [0.06, 0.0],
-              [0.28, 0.26],
-              [0.18, 0.56],
-              [0.10, 0.46],
-              [0.18, 0.26],
-            ],
-            0.06,
-            0.012,
-            0xffcb3b,
-            [0, 1.36, 0.36],
-            [0.20, 0, 0],
-          ),
-          extrudePolyPart(
-            [
-              [0.06, 0.0],
-              [-0.06, 0.0],
-              [-0.28, 0.26],
-              [-0.18, 0.56],
-              [-0.10, 0.46],
-              [-0.18, 0.26],
-            ],
-            0.06,
-            0.012,
-            0xffcb3b,
-            [0, 1.36, 0.36],
-            [0.20, 0, 0],
-          ),
-          // Orbiting golden arcane halo ring
-          torus(0.28, 0.032, 6, 14, 0xffe46b, [0, 1.62, 0.42], [0.20, 0.4, 0]),
-        ]);
-        addGlowOrb(weaponPivot, new THREE.OctahedronGeometry(0.18, 1), [0, 1.62, 0.42]);
-        break;
-      }
-
-      case 'Calcium': {
-        hoverMode = 'skateboard';
-        const deckH = 0.32;
-        boardPivot = new THREE.Group();
-        boardPivot.position.set(0, 0.14, 0);
-        bodyPivot.add(boardPivot);
-        add(boardPivot, [
-          extrudePolyPart(
-            [
-              [-0.32, -0.68],
-              [0.32, -0.68],
-              [0.38, -0.45],
-              [0.38, 0.45],
-              [0.32, 0.68],
-              [0.0, 0.86],
-              [-0.32, 0.68],
-              [-0.38, 0.45],
-              [-0.38, -0.45],
-            ],
-            0.08,
-            0.016,
-            0x1b2136,
-            [0, 0.15, 0],
-            [Math.PI * 0.5, 0, 0],
-          ),
-          box(0.46, 0.095, 1.38, pal.accent, [0, 0.155, 0]),
-          box(0.20, 0.105, 1.36, 0x3ad5ff, [0, 0.16, 0]),
-          box(0.64, 0.08, 0.12, 0xc8d6e8, [0, 0.05, 0.48]),
-          box(0.64, 0.08, 0.12, 0xc8d6e8, [0, 0.05, -0.48]),
-        ]);
-        const wheelCoords: V3[] = [[-0.36, 0.04, 0.48], [0.36, 0.04, 0.48], [-0.36, 0.04, -0.48], [0.36, 0.04, -0.48]];
-        for (const wc of wheelCoords) {
-          const wG = new THREE.Group();
-          wG.position.set(wc[0], wc[1], wc[2]);
-          boardPivot.add(wG);
-          add(wG, [
-            cyl(0.115, 0.115, 0.13, 10, 0xffe042, undefined, [0, 0, Math.PI * 0.5]),
-            cyl(0.055, 0.055, 0.145, 8, 0x1e2536, undefined, [0, 0, Math.PI * 0.5]),
-          ]);
-          wheelPivots.push(wG);
-        }
-        add(bodyPivot, [
-          cyl(0.08, 0.095, 0.78, 7, pal.primary, [0, deckH + 1.0, -0.04]),
-          box(0.56, 0.095, 0.34, pal.primary, [0, deckH + 1.26, 0.02]),
-          box(0.50, 0.09, 0.31, pal.primary, [0, deckH + 1.10, 0.02]),
-          box(0.42, 0.085, 0.27, pal.primary, [0, deckH + 0.94, 0.02]),
-          box(0.32, 0.44, 0.22, 0x151826, [0, deckH + 1.10, 0.01]),
-          // Sculpted tattered skater vest & belt
-          lathePart(
-            [
-              [0.34, deckH + 0.58],
-              [0.30, deckH + 0.78],
-              [0.36, deckH + 0.84],
-            ],
-            8,
-            pal.secondary,
-          ),
-          box(0.48, 0.08, 0.35, pal.accent, [0, deckH + 0.80, 0]),
-        ]);
-        // Glowing cyan soul-core inside Calcium's ribcage!
-        addGlowOrb(bodyPivot, new THREE.OctahedronGeometry(0.14, 0), [0, deckH + 1.12, 0.06]);
-
-        // Billowing scarlet reaper-skater scarf behind Calcium!
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, deckH + 1.38, -0.22);
-        bodyPivot.add(capePivot);
-        add(capePivot, buildSculptedCapeParts(pal.accent, 0xffd23f, 0.58, 0.96));
-
-        // Sculpted anatomical white skeleton skull with cool dark sunglasses (shot_03)!
-        headPivot.position.set(0, deckH + 1.46, 0.02);
-        headPivot.scale.setScalar(0.88);
-        bodyPivot.add(headPivot);
-        const skull: ColoredPartSpec[] = [
-          lathePart(
-            [
-              [0.16, 0.06],
-              [0.32, 0.18],
-              [0.35, 0.34],
-              [0.28, 0.50],
-              [0.12, 0.58],
-            ],
-            10,
-            pal.primary,
-            [0, 0, 0],
-            undefined,
-            [1.02, 1.0, 1.04],
-          ),
-          box(0.28, 0.15, 0.24, pal.primary, [0, 0.04, 0.16]),
-          box(0.22, 0.045, 0.06, 0x12151f, [0, 0.04, 0.28]),
-          cone(0.045, 0.08, 3, 0x12151f, [0, 0.17, 0.33]),
-          // Cool dark skater sunglasses!
-          box(0.50, 0.14, 0.10, 0x0b0e14, [0, 0.28, 0.31]),
-          box(0.17, 0.09, 0.11, 0x1b2333, [-0.12, 0.28, 0.32]),
-          box(0.17, 0.09, 0.11, 0x1b2333, [0.12, 0.28, 0.32]),
-          box(0.045, 0.035, 0.12, 0xffffff, [-0.08, 0.30, 0.325]),
-          box(0.045, 0.035, 0.12, 0xffffff, [0.16, 0.30, 0.325]),
-        ];
-        addHatParts(skull, hatId, 0.60);
-        add(headPivot, skull);
-
-        leftArm.position.set(-0.38, deckH + 1.28, 0);
-        rightArm.position.set(0.38, deckH + 1.28, 0);
-        leftLeg.position.set(-0.18, deckH + 0.6, 0.22);
-        rightLeg.position.set(0.18, deckH + 0.6, -0.22);
-        bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-        add(leftArm, [cyl(0.07, 0.06, 0.48, 7, pal.primary, [0, -0.24, 0]), octa(0.10, pal.primary, [0, -0.5, 0])]);
-        add(rightArm, [cyl(0.07, 0.06, 0.48, 7, pal.primary, [0, -0.24, 0]), octa(0.10, pal.primary, [0, -0.5, 0])]);
-        add(leftLeg, buildSculptedLegParts(pal.primary, pal.accent, pal.secondary, pal.boots));
-        add(rightLeg, buildSculptedLegParts(pal.primary, pal.accent, pal.secondary, pal.boots));
-
-        weaponPivot.position.set(0.06, -0.44, 0.18);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.075, 0.075, 0.78, 7, pal.weapon, [0, 0.26, 0.1], [0.4, 0, 0]),
-          dodec(0.12, pal.weapon, [-0.08, 0.60, 0.25]),
-          dodec(0.12, pal.weapon, [0.08, 0.60, 0.25]),
-        ]);
-        break;
-      }
-
-      case 'SirOofie': {
-        // HEROIC SILVER-STEEL PLATE KNIGHT (athletic proportions, dark undersuit joints, silver helm & broadsword!)
-        add(bodyPivot, [
-          // Tapered medieval silver-steel cuirass & hip fauld
-          lathePart(
-            [
-              [0.36, 0.72],
-              [0.29, 0.92],
-              [0.36, 1.24],
-              [0.42, 1.48],
-              [0.24, 1.58],
-            ],
-            8,
-            pal.primary,
-          ),
-          // Dark leather waist belt & iron buckle
-          lathePart([[0.32, 0.86], [0.34, 0.93], [0.32, 0.99]], 8, 0x2b2420),
-          box(0.14, 0.13, 0.09, pal.accent, [0, 0.93, 0.32]),
-          // Articulated front armored waist tasset lames
-          extrudePolyPart(
-            [[-0.17, 0], [0.17, 0], [0.14, -0.34], [0, -0.40], [-0.14, -0.34]],
-            0.05,
-            0.01,
-            pal.primary,
-            [0, 0.88, 0.30],
-          ),
-          // Clean layered curved steel pauldrons
-          dodec(0.19, pal.primary, [-0.42, 1.46, 0], undefined, [1.05, 0.85, 1.0]),
-          dodec(0.19, pal.primary, [0.42, 1.46, 0], undefined, [1.05, 0.85, 1.0]),
-        ]);
-        headPivot.position.set(0, 1.60, 0);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          // Sleek rounded medieval silver great-helm / barbute with crisp dark eye slit!
-          lathePart([[0.22, 0.0], [0.27, 0.14], [0.28, 0.34], [0.24, 0.48], [0.12, 0.56]], 8, pal.primary),
-          box(0.34, 0.075, 0.10, 0x0b0e14, [0, 0.30, 0.25]),
-          box(0.06, 0.20, 0.09, 0x0b0e14, [0, 0.19, 0.25]),
-        ];
-        addHatParts(head, hatId, 0.58);
-        add(headPivot, head);
-
-        attachStdLimbs(pal.primary, 0x3b4454, pal.primary, pal.boots, 0.40, 0.17, 0.74, 1.42);
-
-        // Crisp Knightly Steel Broadsword with golden crossguard & pommel!
-        weaponPivot.position.set(0.04, -0.58, 0.14);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.045, 0.045, 0.36, 7, 0x3a2618, [0, -0.02, 0.08], [0.38, 0, 0]),
-          octa(0.085, pal.accent, [0, -0.20, 0.01]),
-          extrudePolyPart(
-            [[-0.30, 0.04], [0.30, 0.04], [0.22, -0.06], [0, -0.09], [-0.22, -0.06]],
-            0.09,
-            0.014,
-            pal.accent,
-            [0, 0.18, 0.15],
-            [0.38, 0, 0],
-          ),
-          extrudePolyPart(
-            [[-0.12, 0.0], [0.12, 0.0], [0.095, 1.28], [0.0, 1.62], [-0.095, 1.28]],
-            0.05,
-            0.016,
-            pal.weapon,
-            [0, 0.20, 0.16],
-            [0.38, 0, 0],
-          ),
-        ]);
-        break;
-      }
-
-      case 'Megachad': {
-        add(bodyPivot, [
-          cyl(0.66, 0.36, 0.96, 6, pal.primary, [0, 1.18, 0]),
-          box(0.88, 0.44, 0.56, pal.primary, [0, 1.4, 0.08]),
-          cyl(0.4, 0.42, 0.34, 6, pal.secondary, [0, 0.68, 0]),
-          cyl(0.42, 0.42, 0.14, 8, pal.accent, [0, 0.84, 0]),
-          octa(0.16, 0xfff49e, [0, 0.84, 0.4]),
-        ]);
-        headPivot.position.set(0, 1.72, 0.04);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          box(0.44, 0.48, 0.44, pal.skin, [0, 0.28, 0]),
-          box(0.36, 0.18, 0.22, pal.skin, [0, 0.08, 0.18]),
-          box(0.48, 0.24, 0.58, 0x1a1e2b, [0, 0.58, 0.08], [-0.14, 0, 0]),
-          box(0.5, 0.15, 0.12, 0x0d1018, [0, 0.34, 0.24]),
-          box(0.14, 0.05, 0.13, 0x52f2ff, [-0.12, 0.37, 0.245]),
-          box(0.14, 0.05, 0.13, 0x52f2ff, [0.12, 0.37, 0.245]),
-          box(0.22, 0.06, 0.05, 0xffffff, [0, 0.16, 0.24]),
-        ];
-        addHatParts(head, hatId, 0.72);
-        add(headPivot, head);
-
-        leftArm.position.set(-0.74, 1.48, 0);
-        rightArm.position.set(0.74, 1.48, 0);
-        leftLeg.position.set(-0.24, 0.56, 0);
-        rightLeg.position.set(0.24, 0.56, 0);
-        bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-        add(leftArm, [
-          dodec(0.26, pal.primary, [0, 0, 0]),
-          cyl(0.19, 0.16, 0.52, 6, pal.primary, [-0.04, -0.32, 0.06], [-0.35, 0, 0.12]),
-          box(0.24, 0.22, 0.24, pal.accent, [-0.05, -0.58, 0.18]),
-        ]);
-        add(rightArm, [
-          dodec(0.26, pal.primary, [0, 0, 0]),
-          cyl(0.19, 0.16, 0.52, 6, pal.primary, [0.04, -0.32, 0.06], [-0.35, 0, -0.12]),
-          box(0.24, 0.22, 0.24, pal.accent, [0.05, -0.58, 0.18]),
-        ]);
-        add(leftLeg, [cyl(0.18, 0.14, 0.42, 6, pal.primary, [0, -0.2, 0]), box(0.28, 0.2, 0.36, pal.boots, [0, -0.46, 0.06])]);
-        add(rightLeg, [cyl(0.18, 0.14, 0.42, 6, pal.primary, [0, -0.2, 0]), box(0.28, 0.2, 0.36, pal.boots, [0, -0.46, 0.06])]);
-        rightArm.add(weaponPivot);
-
-        const auraGeo = new THREE.TorusGeometry(1.42, 0.085, 6, 18);
-        geometriesToDispose.push(auraGeo);
-        const auraMat = createMkToonMaterial({
-          color: 0xffd84d,
-          emissive: 0xffb703,
-          emissiveIntensity: 1.15,
-          transparent: true,
-          opacity: 0.85,
-          side: THREE.DoubleSide,
-        });
-        toonMaterials.push(auraMat);
-        auraRing = new THREE.Mesh(auraGeo, auraMat);
-        auraRing.rotation.x = Math.PI * 0.5;
-        auraRing.position.y = 0.26;
-        root.add(auraRing);
-        break;
-      }
-
-      case 'Amog': {
-        // Mushroom Plague Cap alchemist with spore pack, potion bandolier & Poison Flask!
-        add(bodyPivot, [
-          cone(0.48, 0.96, 7, pal.secondary, [0, 1.0, 0]),
-          box(0.68, 0.1, 0.48, 0x5c3c24, [0, 1.12, 0.08], [0, 0, 0.35]),
-          cyl(0.07, 0.07, 0.2, 6, pal.accent, [-0.14, 1.18, 0.32]),
-          cyl(0.07, 0.07, 0.2, 6, 0x4dff77, [0.14, 1.06, 0.32]),
-          // Spore canister backpack
-          cyl(0.2, 0.22, 0.58, 7, 0x45355e, [0, 1.18, -0.38]),
-          dodec(0.18, pal.accent, [0, 1.5, -0.38]),
-        ]);
-        headPivot.position.set(0, 1.48, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          // Shadowed plague-mask head under overhanging cap
-          cyl(0.24, 0.28, 0.36, 7, 0x1a1524, [0, 0.18, 0]),
-          box(0.11, 0.09, 0.07, 0xd8ff3b, [-0.11, 0.22, 0.24]),
-          box(0.11, 0.09, 0.07, 0xd8ff3b, [0.11, 0.22, 0.24]),
-          // Iconic huge spotted mushroom plague cap!
-          cyl(0.66, 0.62, 0.1, 8, 0xe8e0c5, [0, 0.36, 0]),
-          cone(0.76, 0.58, 8, pal.primary, [0, 0.66, 0]),
-          dodec(0.14, pal.accent, [-0.36, 0.58, 0.34], undefined, [1.0, 0.65, 1.0]),
-          dodec(0.15, pal.accent, [0.34, 0.62, 0.28], undefined, [1.0, 0.65, 1.0]),
-          dodec(0.13, pal.accent, [0.02, 0.72, -0.34], undefined, [1.0, 0.65, 1.0]),
-          dodec(0.12, 0xf2ebd9, [-0.28, 0.7, -0.18], undefined, [1.0, 0.65, 1.0]),
-        ];
-        addHatParts(head, hatId, 0.94);
-        add(headPivot, head);
-        attachStdLimbs(pal.secondary, pal.skin, pal.secondary, pal.boots, 0.44, 0.18, 0.56, 1.28);
-        weaponPivot.position.set(0.06, -0.44, 0.2);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.08, 0.09, 0.22, 6, 0x5c3c24, [0, 0.22, 0.1]),
-          dodec(0.24, pal.weapon, [0, 0.02, 0.1]),
-        ]);
-        addGlowOrb(weaponPivot, new THREE.OctahedronGeometry(0.12, 0), [0, 0.36, 0.1]);
-        break;
-      }
-
-      case 'Athena': {
-        // Crested Greek Hoplite Helm + Golden-Cyan Aegis Shield on left arm + Spear!
-        add(bodyPivot, [
-          cyl(0.35, 0.44, 0.88, 7, pal.primary, [0, 1.04, 0]),
-          box(0.68, 0.48, 0.44, pal.accent, [0, 1.22, 0.04]),
-          box(0.24, 0.34, 0.08, pal.secondary, [0, 1.22, 0.28]),
-          cyl(0.42, 0.44, 0.14, 8, pal.accent, [0, 0.76, 0]),
-          dodec(0.22, pal.accent, [-0.46, 1.38, 0]),
-          dodec(0.22, pal.accent, [0.46, 1.38, 0]),
-        ]);
-        headPivot.position.set(0, 1.54, 0);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.34, pal.skin, [0, 0.26, 0]),
-          // Corinthian crested gold helm
-          cyl(0.36, 0.38, 0.42, 8, pal.accent, [0, 0.38, -0.02]),
-          box(0.1, 0.24, 0.1, pal.accent, [0, 0.26, 0.35]), // noseguard
-          box(0.09, 0.09, 0.06, 0x162038, [-0.12, 0.28, 0.32]),
-          box(0.09, 0.09, 0.06, 0x162038, [0.12, 0.28, 0.32]),
-          // Dramatic sweeping azure horsehair crest!
-          box(0.12, 0.36, 0.64, pal.secondary, [0, 0.74, -0.04], [-0.15, 0, 0]),
-          cone(0.14, 0.42, 5, 0x62c4ff, [0, 0.62, -0.46], [-1.1, 0, 0]),
-        ];
-        addHatParts(head, hatId, 0.68);
-        add(headPivot, head);
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.44, -0.26);
-        bodyPivot.add(capePivot);
-        add(capePivot, [
-          box(0.76, 1.05, 0.07, pal.secondary, [0, -0.5, -0.06], [0.14, 0, 0]),
-          box(0.78, 0.11, 0.08, pal.accent, [0, -0.98, -0.14], [0.14, 0, 0]),
-        ]);
-        attachStdLimbs(pal.skin, pal.accent, pal.primary, pal.boots, 0.48, 0.19, 0.64, 1.34);
-        // Iconic Aegis round buckler shield on leftArm!
-        add(leftArm, [
-          cyl(0.56, 0.56, 0.1, 8, pal.accent, [-0.18, -0.34, 0.18], [0, 0, Math.PI * 0.5]),
-          cyl(0.42, 0.42, 0.13, 8, pal.secondary, [-0.2, -0.34, 0.18], [0, 0, Math.PI * 0.5]),
-          octa(0.16, 0x70e4ff, [-0.27, -0.34, 0.18]),
-        ]);
-        weaponPivot.position.set(0.06, -0.44, 0.16);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.045, 0.05, 2.05, 6, 0x8f562e, [0, 0.55, 0.18], [0.25, 0, 0]),
-          cone(0.14, 0.48, 4, pal.weapon, [0, 1.65, 0.45], [0.25, 0, 0]),
-        ]);
-        break;
-      }
-
-      case 'Bandit': {
-        // Deep hood + crimson bandana + twin curved daggers!
-        add(bodyPivot, [
-          cyl(0.32, 0.4, 0.84, 7, pal.primary, [0, 1.04, 0]),
-          box(0.68, 0.12, 0.46, 0x5c361d, [0, 1.1, 0.02], [0, 0, -0.45]),
-          box(0.44, 0.14, 0.44, pal.secondary, [0, 0.72, 0]),
-          dodec(0.22, pal.primary, [-0.46, 1.36, 0]),
-        ]);
-        headPivot.position.set(0, 1.52, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.37, pal.primary, [0, 0.28, -0.02]),
-          cone(0.34, 0.52, 5, pal.primary, [0, 0.44, -0.28], [-0.7, 0, 0]),
-          box(0.36, 0.34, 0.24, 0x14121f, [0, 0.24, 0.2]),
-          box(0.38, 0.18, 0.2, pal.secondary, [0, 0.14, 0.26]), // crimson rogue mask
-          box(0.11, 0.07, 0.07, pal.accent, [-0.11, 0.3, 0.34]),
-          box(0.11, 0.07, 0.07, pal.accent, [0.11, 0.3, 0.34]),
-        ];
-        addHatParts(head, hatId, 0.64);
-        add(headPivot, head);
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.4, -0.24);
-        bodyPivot.add(capePivot);
-        add(capePivot, [
-          box(0.7, 0.86, 0.06, pal.secondary, [0, -0.42, -0.06], [0.2, 0, 0]),
-          cone(0.18, 0.34, 4, pal.secondary, [-0.22, -0.92, -0.14], [Math.PI, 0, 0.1]),
-          cone(0.18, 0.38, 4, pal.secondary, [0.22, -0.94, -0.14], [Math.PI, 0, -0.1]),
-        ]);
-        attachStdLimbs(pal.primary, 0x262030, pal.primary, pal.boots, 0.42, 0.18, 0.62, 1.32);
-        // Twin curved daggers (left hand + right hand weaponPivot!)
-        add(leftArm, [
-          box(0.08, 0.62, 0.12, pal.weapon, [0, -0.52, 0.34], [1.25, 0, 0.15]),
-          box(0.24, 0.07, 0.08, pal.accent, [0, -0.52, 0.12]),
-        ]);
-        weaponPivot.position.set(0.04, -0.48, 0.12);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          box(0.08, 0.66, 0.12, pal.weapon, [0, 0.02, 0.28], [1.25, 0, -0.15]),
-          box(0.24, 0.07, 0.08, pal.accent, [0, 0, 0.04]),
-        ]);
-        break;
-      }
-
-      case 'Birdo': {
-        // Winged azure avian hero with golden beak, aviator scarf & articulated gliding wings!
-        add(bodyPivot, [
-          dodec(0.46, pal.primary, [0, 1.02, 0], undefined, [0.95, 1.15, 0.95]),
-          dodec(0.36, pal.secondary, [0, 1.0, 0.18], undefined, [0.82, 0.95, 0.6]),
-          cyl(0.36, 0.38, 0.14, 7, 0xff4d5e, [0, 1.44, 0.02]), // aviator scarf
-        ]);
-        headPivot.position.set(0, 1.54, 0.04);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.36, pal.primary, [0, 0.24, 0]),
-          // Bright golden curved beak!
-          cone(0.16, 0.46, 5, pal.accent, [0, 0.18, 0.44], [Math.PI * 0.56, 0, 0]),
-          cone(0.11, 0.26, 4, 0xe09018, [0, 0.1, 0.36], [Math.PI * 0.58, 0, 0]),
-          // Head feather crest plumes
-          cone(0.1, 0.36, 4, pal.primary, [0, 0.62, -0.08], [-0.45, 0, 0]),
-          cone(0.08, 0.28, 4, pal.secondary, [0, 0.56, -0.22], [-0.75, 0, 0]),
-          // Bright bird eyes
-          box(0.11, 0.11, 0.07, 0x121622, [-0.18, 0.3, 0.28]),
-          box(0.05, 0.05, 0.08, 0xffffff, [-0.16, 0.33, 0.29]),
-          box(0.11, 0.11, 0.07, 0x121622, [0.18, 0.3, 0.28]),
-          box(0.05, 0.05, 0.08, 0xffffff, [0.2, 0.33, 0.29]),
-        ];
-        addHatParts(head, hatId, 0.58);
-        add(headPivot, head);
-
-        // Articulated feathered wings on back/shoulders (flare wide when gliding!)
-        leftWingPivot = new THREE.Group();
-        leftWingPivot.position.set(-0.34, 1.24, -0.14);
-        rightWingPivot = new THREE.Group();
-        rightWingPivot.position.set(0.34, 1.24, -0.14);
-        bodyPivot.add(leftWingPivot, rightWingPivot);
-        add(leftWingPivot, [
-          box(0.86, 0.44, 0.1, pal.primary, [-0.45, 0.05, -0.05], [0, 0.15, 0.18]),
-          cone(0.16, 0.48, 4, pal.secondary, [-0.95, 0.16, -0.08], [0, 0, 1.35]),
-          cone(0.14, 0.42, 4, pal.secondary, [-0.84, -0.1, -0.08], [0, 0, 1.7]),
-        ]);
-        add(rightWingPivot, [
-          box(0.86, 0.44, 0.1, pal.primary, [0.45, 0.05, -0.05], [0, -0.15, -0.18]),
-          cone(0.16, 0.48, 4, pal.secondary, [0.95, 0.16, -0.08], [0, 0, -1.35]),
-          cone(0.14, 0.42, 4, pal.secondary, [0.84, -0.1, -0.08], [0, 0, -1.7]),
-        ]);
-
-        // Tail feathers
-        tailPivot = new THREE.Group();
-        tailPivot.position.set(0, 0.78, -0.34);
-        bodyPivot.add(tailPivot);
-        add(tailPivot, [
-          box(0.36, 0.1, 0.54, pal.primary, [0, 0.05, -0.25], [0.2, 0, 0]),
-          box(0.24, 0.08, 0.48, pal.secondary, [0, 0.1, -0.32], [0.25, 0, 0]),
-        ]);
-
-        leftArm.position.set(-0.42, 1.26, 0.06);
-        rightArm.position.set(0.42, 1.26, 0.06);
-        leftLeg.position.set(-0.18, 0.58, 0);
-        rightLeg.position.set(0.18, 0.58, 0);
-        bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-        add(leftArm, [cyl(0.09, 0.07, 0.44, 6, pal.primary, [0, -0.2, 0])]);
-        add(rightArm, [cyl(0.09, 0.07, 0.44, 6, pal.primary, [0, -0.2, 0])]);
-        add(leftLeg, [cyl(0.07, 0.06, 0.44, 5, pal.boots, [0, -0.2, 0]), box(0.24, 0.08, 0.34, pal.boots, [0, -0.46, 0.08])]);
-        add(rightLeg, [cyl(0.07, 0.06, 0.44, 5, pal.boots, [0, -0.2, 0]), box(0.24, 0.08, 0.34, pal.boots, [0, -0.46, 0.08])]);
-
-        weaponPivot.position.set(0.04, -0.38, 0.18);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [cyl(0.045, 0.05, 1.25, 6, pal.secondary, [0, 0.25, 0.14], [0.3, 0, 0])]);
-        addGlowOrb(weaponPivot, new THREE.ConeGeometry(0.18, 0.42, 6), [0, 0.92, 0.32]);
-        break;
-      }
-
-      case 'Bush': {
-        // Leafy low-poly Ghillie Sniper with tactical scope goggles & long Sniper Rifle!
-        add(bodyPivot, [
-          dodec(0.56, pal.primary, [0, 1.02, 0], undefined, [1.08, 1.05, 1.0]),
-          dodec(0.38, 0x5cc443, [-0.36, 1.22, 0.16]),
-          dodec(0.38, 0x38852b, [0.36, 1.18, -0.14]),
-          dodec(0.36, pal.accent, [0.05, 0.86, 0.32], undefined, [1.1, 0.7, 0.7]),
-          dodec(0.34, 0x357d29, [0, 1.12, -0.36]),
-        ]);
-        headPivot.position.set(0, 1.48, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.46, pal.primary, [0, 0.28, 0], undefined, [1.1, 0.95, 1.08]),
-          dodec(0.28, 0x6cd44a, [-0.26, 0.46, 0.12]),
-          dodec(0.26, 0x35822a, [0.28, 0.44, -0.08]),
-          dodec(0.22, pal.accent, [0, 0.58, 0.05]),
-          // Peeking dark visor + bright yellow tactical sniper goggles!
-          box(0.36, 0.16, 0.12, 0x151a24, [0, 0.26, 0.38]),
-          cyl(0.08, 0.08, 0.14, 6, 0xffd23f, [-0.11, 0.26, 0.44], [Math.PI * 0.5, 0, 0]),
-          cyl(0.08, 0.08, 0.14, 6, 0x70ff98, [0.11, 0.26, 0.44], [Math.PI * 0.5, 0, 0]),
-        ];
-        addHatParts(head, hatId, 0.7);
-        add(headPivot, head);
-        attachStdLimbs(pal.primary, pal.secondary, pal.secondary, pal.boots, 0.48, 0.2, 0.58, 1.28);
-        weaponPivot.position.set(0.06, -0.4, 0.28);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          box(0.13, 0.18, 0.92, pal.secondary, [0, 0, 0.15]),
-          cyl(0.05, 0.05, 1.55, 6, pal.weapon, [0, 0.04, 0.95], [Math.PI * 0.5, 0, 0]),
-          cyl(0.06, 0.06, 0.42, 6, 0x262f3b, [0, 0.18, 0.48], [Math.PI * 0.5, 0, 0]),
-        ]);
-        addGlowOrb(weaponPivot, new THREE.BoxGeometry(0.07, 0.07, 0.16), [0, 0.18, 0.72]);
-        break;
-      }
-
-      case 'SirChadwell': {
-        // Dark Horned Cursed Knight w/ sweeping obsidian horns, purple cape & Corrupted Greatsword!
-        add(bodyPivot, [
-          box(0.86, 0.88, 0.56, pal.primary, [0, 1.08, 0]),
-          box(0.24, 0.5, 0.1, pal.accent, [0, 1.12, 0.29]),
-          dodec(0.32, pal.secondary, [-0.54, 1.42, 0]),
-          cone(0.12, 0.38, 4, pal.accent, [-0.66, 1.66, 0], [0, 0, 0.45]),
-          dodec(0.32, pal.secondary, [0.54, 1.42, 0]),
-          cone(0.12, 0.38, 4, pal.accent, [0.66, 1.66, 0], [0, 0, -0.45]),
-        ]);
-        headPivot.position.set(0, 1.56, 0);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          cyl(0.34, 0.38, 0.6, 7, pal.secondary, [0, 0.3, 0]),
-          box(0.46, 0.1, 0.1, 0x0c0814, [0, 0.32, 0.33]),
-          box(0.12, 0.07, 0.08, pal.accent, [-0.12, 0.32, 0.36]),
-          box(0.12, 0.07, 0.08, pal.accent, [0.12, 0.32, 0.36]),
-          // Huge sweeping cursed obsidian horns!
-          cone(0.13, 0.54, 5, 0x160f24, [-0.36, 0.62, 0.04], [0.22, 0, 0.78]),
-          cone(0.09, 0.42, 5, pal.accent, [-0.58, 0.88, 0.12], [0.12, 0, 0.22]),
-          cone(0.13, 0.54, 5, 0x160f24, [0.36, 0.62, 0.04], [0.22, 0, -0.78]),
-          cone(0.09, 0.42, 5, pal.accent, [0.58, 0.88, 0.12], [0.12, 0, -0.22]),
-        ];
-        addHatParts(head, hatId, 0.64);
-        add(headPivot, head);
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.44, -0.3);
-        bodyPivot.add(capePivot);
-        add(capePivot, [
-          box(0.86, 1.15, 0.08, pal.secondary, [0, -0.55, -0.06], [0.18, 0, 0]),
-          box(0.88, 0.12, 0.09, pal.accent, [0, -1.08, -0.16], [0.18, 0, 0]),
-        ]);
-        attachStdLimbs(pal.primary, pal.secondary, pal.primary, pal.boots, 0.56, 0.22, 0.64, 1.34);
-        weaponPivot.position.set(0.06, -0.46, 0.18);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.06, 0.06, 0.44, 6, pal.secondary, [0, -0.04, 0.08], [0.35, 0, 0]),
-          box(0.68, 0.14, 0.18, pal.secondary, [0, 0.18, 0.16], [0.35, 0, 0]),
-          box(0.32, 1.62, 0.1, 0x2a1842, [0, 1.0, 0.46], [0.35, 0, 0]),
-          box(0.12, 1.5, 0.13, pal.weapon, [0, 1.0, 0.46], [0.35, 0, 0]),
-          cone(0.22, 0.46, 4, pal.weapon, [0, 1.9, 0.78], [0.35, Math.PI * 0.25, 0]),
-        ]);
-        break;
-      }
-
-      case 'Cl4nk': {
-        // SLEEK COBALT-BLUE COWBOY GUNSLINGER AUTOMATON (wide brown cowboy hat, fluttering black cape, boots & twin revolvers!)
-        add(bodyPivot, [
-          // Athletic tapered royal-blue automaton torso + silver chest rib-core
-          lathePart(
-            [
-              [0.30, 0.74],
-              [0.24, 0.96],
-              [0.34, 1.32],
-              [0.38, 1.48],
-              [0.20, 1.56],
-            ],
-            8,
-            pal.primary,
-          ),
-          box(0.34, 0.30, 0.08, 0x9ecbff, [0, 1.24, 0.30]),
-          // Cowboy leather gunbelt + gleaming gold buckle + hip holster!
-          lathePart([[0.30, 0.84], [0.32, 0.92], [0.30, 0.98]], 8, pal.skin),
-          box(0.15, 0.13, 0.09, 0xf5c542, [0, 0.91, 0.30]),
-          box(0.14, 0.26, 0.18, pal.skin, [-0.30, 0.78, 0.06], [0.18, 0, 0.14]),
-          // Metallic cyan-blue shoulder joints
-          dodec(0.15, pal.accent, [-0.38, 1.42, 0]),
-          dodec(0.15, pal.accent, [0.38, 1.42, 0]),
-        ]);
-        headPivot.position.set(0, 1.56, 0);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          // Sleek cobalt robotic head + glowing sky-cyan eye visor
-          lathePart([[0.16, 0.0], [0.24, 0.12], [0.26, 0.28], [0.22, 0.44]], 8, pal.primary),
-          box(0.32, 0.10, 0.08, 0x0d1526, [0, 0.26, 0.24]),
-          box(0.26, 0.06, 0.09, pal.accent, [0, 0.26, 0.25]),
-          // Iconic Wide-Brimmed Leather Cowboy Hat!
-          cyl(0.56, 0.58, 0.055, 10, pal.skin, [0, 0.42, 0.0], [0.06, 0, 0]),
-          cyl(0.24, 0.30, 0.26, 8, pal.skin, [0, 0.56, -0.02], [0.06, 0, 0]),
-          cyl(0.31, 0.31, 0.065, 8, 0x261710, [0, 0.46, -0.01], [0.06, 0, 0]),
-          box(0.09, 0.06, 0.05, 0xf5c542, [0, 0.46, 0.30]),
-        ];
-        addHatParts(head, hatId, 0.72);
-        add(headPivot, head);
-
-        // Fluttering deep-charcoal outlaw cape / gunslinger poncho!
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.46, -0.24);
-        bodyPivot.add(capePivot);
-        add(capePivot, buildSculptedCapeParts(0x131720, 0x242b38, 0.76, 0.92));
-
-        attachStdLimbs(pal.primary, 0x1d2536, pal.primary, pal.boots, 0.39, 0.16, 0.74, 1.42);
-
-        // Twin Gunslinger Revolvers (right hand drawn + left hand secondary iron!)
-        add(leftArm, [
-          box(0.09, 0.20, 0.12, pal.skin, [0, -0.60, 0.14]),
-          cyl(0.085, 0.085, 0.20, 6, pal.weapon, [0, -0.48, 0.28], [Math.PI * 0.5, 0, 0]),
-          box(0.08, 0.10, 0.44, 0x364152, [0, -0.46, 0.52]),
-        ]);
-        weaponPivot.position.set(0.04, -0.58, 0.14);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          box(0.09, 0.20, 0.12, pal.skin, [0, -0.04, 0]),
-          cyl(0.09, 0.09, 0.22, 6, pal.weapon, [0, 0.10, 0.16], [Math.PI * 0.5, 0, 0]),
-          box(0.08, 0.11, 0.52, 0x364152, [0, 0.13, 0.44]),
-        ]);
-        break;
-      }
-
-      case 'Dicehead': {
-        // Dapper gambler suit + GIANT tumbling D6 CUBE HEAD with real 3D pips on ALL 6 faces!
-        add(bodyPivot, [
-          box(0.7, 0.84, 0.44, pal.primary, [0, 1.04, 0]),
-          box(0.24, 0.54, 0.08, 0xffffff, [0, 1.18, 0.22]),
-          cone(0.09, 0.42, 4, pal.accent, [0, 1.08, 0.26], [Math.PI, 0, 0]), // golden tie
-          box(0.74, 0.12, 0.48, pal.secondary, [0, 0.68, 0]),
-        ]);
-        headPivot.position.set(0, 1.54, 0);
-        bodyPivot.add(headPivot);
-        const half = 0.34;
-        const cy = 0.38;
-        const head: ColoredPartSpec[] = [
-          box(half * 2, half * 2, half * 2, pal.skin, [0, cy, 0]),
-        ];
-        // All 6 faces with genuine D6 pips (opposite faces sum to 7!)
-        addDicePipCluster(head, 'front', 6, half, cy);
-        addDicePipCluster(head, 'back', 1, half, cy);
-        addDicePipCluster(head, 'top', 5, half, cy);
-        addDicePipCluster(head, 'bottom', 2, half, cy);
-        addDicePipCluster(head, 'right', 3, half, cy);
-        addDicePipCluster(head, 'left', 4, half, cy);
-        addHatParts(head, hatId, cy + half + 0.02);
-        add(headPivot, head);
-
-        attachStdLimbs(pal.primary, 0xffffff, pal.secondary, pal.boots, 0.46, 0.19, 0.62, 1.34);
-        weaponPivot.position.set(0.05, -0.44, 0.24);
-        rightArm.add(weaponPivot);
-        addGlowOrb(weaponPivot, new THREE.BoxGeometry(0.32, 0.32, 0.32), [0, 0.1, 0.12]);
-        break;
-      }
-
-      case 'Monke': {
-        // ICONIC MUSCULAR GORILLA-APE HERO: broad dark-brown shoulders, tan sculpted pecs, charcoal pants,
-        // HUGE LONG hanging ape arms with big tan knuckle-fists, tan feet, expressive muzzle & thick BLACK SUNGLASSES!
-        add(bodyPivot, [
-          // Broad muscular V-tapered ape upper torso & rounded hunched back
-          lathePart(
-            [
-              [0.34, 0.72],
-              [0.36, 0.92],
-              [0.48, 1.24],
-              [0.54, 1.46],
-              [0.38, 1.56],
-            ],
-            8,
-            pal.primary,
-            [0, 0, -0.02],
-            [0.10, 0, 0],
-          ),
-          // Sculpted tan bare chest pecs!
-          dodec(0.26, pal.skin, [-0.14, 1.26, 0.26], undefined, [1.0, 0.85, 0.65]),
-          dodec(0.26, pal.skin, [0.14, 1.26, 0.26], undefined, [1.0, 0.85, 0.65]),
-          box(0.38, 0.34, 0.16, pal.skin, [0, 1.06, 0.26]),
-          // Charcoal-grey primate trousers & dark waistband
-          lathePart([[0.37, 0.64], [0.38, 0.84], [0.35, 0.92]], 8, pal.secondary),
-          box(0.68, 0.08, 0.54, 0x1a1e26, [0, 0.88, 0]),
-        ]);
-        headPivot.position.set(0, 1.48, 0.14);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          // Sculpted primate cranium & heavy brow
-          dodec(0.34, pal.primary, [0, 0.28, -0.02], undefined, [1.05, 1.0, 1.02]),
-          // Rounded ape ears with tan inner cups
-          cyl(0.12, 0.12, 0.07, 7, pal.primary, [-0.34, 0.28, 0.02], [Math.PI * 0.5, 0, 0]),
-          cyl(0.08, 0.08, 0.085, 7, pal.skin, [-0.34, 0.28, 0.04], [Math.PI * 0.5, 0, 0]),
-          cyl(0.12, 0.12, 0.07, 7, pal.primary, [0.34, 0.28, 0.02], [Math.PI * 0.5, 0, 0]),
-          cyl(0.08, 0.08, 0.085, 7, pal.skin, [0.34, 0.28, 0.04], [Math.PI * 0.5, 0, 0]),
-          // Wide expressive tan muzzle with cheeky smile & nostrils!
-          dodec(0.27, pal.skin, [0, 0.16, 0.22], undefined, [1.18, 0.84, 0.92]),
-          box(0.24, 0.035, 0.04, 0x5c361a, [0, 0.11, 0.45]),
-          box(0.045, 0.035, 0.04, 0x3b2210, [-0.055, 0.22, 0.46]),
-          box(0.045, 0.035, 0.04, 0x3b2210, [0.055, 0.22, 0.46]),
-          // THICK SHINY BLACK SUNGLASSES with crisp white glint pixels!
-          box(0.56, 0.16, 0.12, 0x0b0d12, [0, 0.31, 0.32]),
-          box(0.20, 0.11, 0.135, 0x161b26, [-0.14, 0.30, 0.33]),
-          box(0.20, 0.11, 0.135, 0x161b26, [0.14, 0.30, 0.33]),
-          box(0.05, 0.04, 0.145, 0xffffff, [-0.09, 0.33, 0.335]),
-          box(0.05, 0.04, 0.145, 0xffffff, [0.19, 0.33, 0.335]),
-        ];
-        addHatParts(head, hatId, 0.62);
-        add(headPivot, head);
-
-        // Long powerful hanging ape arms reaching down to knees with huge tan hands!
-        leftArm.position.set(-0.52, 1.38, 0.02);
-        rightArm.position.set(0.52, 1.38, 0.02);
-        leftLeg.position.set(-0.22, 0.66, 0);
-        rightLeg.position.set(0.22, 0.66, 0);
-        bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-        const buildApeArm = (sign: -1 | 1): ColoredPartSpec[] => [
-          dodec(0.21, pal.primary, [0, 0, 0]),
-          cyl(0.16, 0.15, 0.56, 7, pal.primary, [sign * 0.04, -0.28, 0.04], [-0.10, 0, sign * 0.08]),
-          cyl(0.16, 0.14, 0.52, 7, pal.primary, [sign * 0.07, -0.74, 0.12], [-0.22, 0, sign * 0.04]),
-          // Huge chunky tan ape fist + inner thumb!
-          box(0.28, 0.26, 0.30, pal.skin, [sign * 0.07, -1.04, 0.22]),
-          box(0.12, 0.14, 0.16, pal.skin, [-sign * 0.08, -1.02, 0.26]),
-        ];
-        add(leftArm, buildApeArm(-1));
-        add(rightArm, buildApeArm(1));
-        const buildApeLeg = (): ColoredPartSpec[] => [
-          cyl(0.16, 0.14, 0.34, 7, pal.secondary, [0, -0.16, 0.02], [-0.14, 0, 0]),
-          cyl(0.14, 0.12, 0.30, 7, pal.secondary, [0, -0.44, -0.02], [0.16, 0, 0]),
-          // Broad tan ape foot!
-          box(0.28, 0.14, 0.38, pal.boots, [0, -0.60, 0.08]),
-        ];
-        add(leftLeg, buildApeLeg());
-        add(rightLeg, buildApeLeg());
-
-        weaponPivot.position.set(0.08, -1.02, 0.26);
-        rightArm.add(weaponPivot);
-        // Oversized golden Bananarang!
-        add(weaponPivot, [
-          torus(0.42, 0.1, 5, 10, pal.weapon, [0, 0.18, 0.2], [0.2, 0.4, 0.6], undefined, Math.PI * 0.85),
-          box(0.1, 0.1, 0.1, 0x4f3018, [0.36, 0.38, 0.26]),
-        ]);
-        break;
-      }
-
-      case 'Ninja': {
-        // SLEEK ATHLETIC SHINOBI (charcoal stealth suit, dark-blue sash, wrapped shinobi boots & curved silver Katana!)
-        add(bodyPivot, [
-          lathePart(
-            [
-              [0.32, 0.72],
-              [0.25, 0.94],
-              [0.34, 1.32],
-              [0.37, 1.48],
-              [0.22, 1.56],
-            ],
-            8,
-            pal.primary,
-          ),
-          // Diagonal stealth chest harness & indigo waist obi sash
-          box(0.10, 0.62, 0.36, pal.secondary, [0, 1.24, 0.02], [0, 0, 0.56]),
-          lathePart([[0.31, 0.84], [0.33, 0.92], [0.31, 0.98]], 8, pal.accent),
-          lathePart([[0.22, 1.54], [0.30, 1.46], [0.28, 1.40]], 8, pal.secondary),
-        ]);
-        headPivot.position.set(0, 1.56, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          lathePart([[0.18, 0.0], [0.26, 0.14], [0.27, 0.32], [0.22, 0.46], [0.10, 0.52]], 8, pal.primary),
-          // Narrow fierce shinobi eye slit across hood mask
-          box(0.30, 0.095, 0.08, pal.skin, [0, 0.27, 0.24]),
-          box(0.08, 0.05, 0.09, 0x0d1018, [-0.09, 0.27, 0.25]),
-          box(0.08, 0.05, 0.09, 0x0d1018, [0.09, 0.27, 0.25]),
-          cyl(0.28, 0.28, 0.075, 8, pal.accent, [0, 0.37, 0]),
-        ];
-        addHatParts(head, hatId, 0.54);
-        add(headPivot, head);
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.48, -0.22);
-        bodyPivot.add(capePivot);
-        add(capePivot, [
-          box(0.16, 0.86, 0.05, pal.accent, [-0.06, -0.40, -0.10], [0.28, 0, 0.12]),
-          box(0.12, 0.70, 0.05, pal.secondary, [0.08, -0.34, -0.08], [0.22, 0, -0.14]),
-        ]);
-        attachStdLimbs(pal.primary, 0x141824, pal.primary, pal.boots, 0.38, 0.16, 0.74, 1.42);
-        weaponPivot.position.set(0.04, -0.58, 0.14);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.036, 0.036, 0.38, 6, pal.accent, [0, -0.04, 0.06], [0.48, 0, 0]),
-          cyl(0.11, 0.11, 0.045, 8, 0xd4a437, [0, 0.14, 0.15], [0.48, 0, 0]),
-          // Razor-sharp bright silver curved Katana blade!
-          extrudePolyPart(
-            [[-0.045, 0.0], [0.045, 0.0], [0.06, 0.92], [0.01, 1.56], [-0.04, 1.42], [-0.025, 0.78]],
-            0.028,
-            0.008,
-            pal.weapon,
-            [0, 0.18, 0.17],
-            [0.48, 0, 0],
-          ),
-        ]);
-        break;
-      }
-
-      case 'Noelle': {
-        // Cozy frost-mage parka + pointed frost hood + glowing Crystal Staff!
-        add(bodyPivot, [
-          cone(0.54, 1.02, 8, pal.primary, [0, 0.96, 0]),
-          cyl(0.56, 0.58, 0.14, 8, pal.secondary, [0, 0.52, 0]), // fluffy snow hem
-          cyl(0.36, 0.4, 0.18, 8, pal.secondary, [0, 1.44, 0.02]), // fluffy snow collar
-          box(0.14, 0.72, 0.1, pal.secondary, [0, 1.0, 0.34]),
-        ]);
-        headPivot.position.set(0, 1.5, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.33, pal.skin, [0, 0.24, 0.06]),
-          // Pointed winter frost hood + snow trim
-          dodec(0.42, pal.primary, [0, 0.3, -0.06]),
-          cone(0.32, 0.48, 6, pal.primary, [0, 0.54, -0.26], [-0.65, 0, 0]),
-          torus(0.34, 0.075, 5, 10, pal.secondary, [0, 0.28, 0.18]),
-          // Rosy frost cheeks & ice-blue eyes
-          box(0.09, 0.1, 0.06, 0x1d4ed8, [-0.12, 0.28, 0.35]),
-          box(0.09, 0.1, 0.06, 0x1d4ed8, [0.12, 0.28, 0.35]),
-          octa(0.1, 0xb8f3ff, [0, 0.56, 0.28]), // crystal snowflake hairpin
-        ];
-        addHatParts(head, hatId, 0.66);
-        add(headPivot, head);
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.38, -0.28);
-        bodyPivot.add(capePivot);
-        add(capePivot, [box(0.64, 0.92, 0.06, pal.accent, [0, -0.44, -0.06], [0.16, 0, 0])]);
-        attachStdLimbs(pal.primary, pal.secondary, pal.secondary, pal.boots, 0.44, 0.18, 0.54, 1.3);
-        weaponPivot.position.set(0.05, -0.44, 0.18);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.05, 0.06, 1.92, 6, 0xe0f2fe, [0, 0.38, 0.14], [0.22, 0, 0]),
-          octa(0.16, pal.accent, [0, 1.24, 0.34]),
-        ]);
-        addGlowOrb(weaponPivot, new THREE.OctahedronGeometry(0.24, 0), [0, 1.46, 0.38]);
-        break;
-      }
-
-      case 'Ogre': {
-        // Colossal bulky emerald tusker brute w/ protruding ivory tusks & giant Battle Axe!
-        add(bodyPivot, [
-          dodec(0.68, pal.primary, [0, 1.12, 0], undefined, [1.18, 1.05, 1.04]),
-          box(0.92, 0.34, 0.72, pal.secondary, [0, 0.66, 0]),
-          box(0.88, 0.14, 0.72, 0x4a301e, [0, 1.18, 0.04], [0, 0, 0.42]),
-          dodec(0.32, 0xe8d5a8, [-0.66, 1.48, 0]), // skull/bone pauldron
-        ]);
-        headPivot.position.set(0, 1.66, 0.08);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.42, pal.skin, [0, 0.26, 0], undefined, [1.12, 0.95, 1.05]),
-          box(0.6, 0.16, 0.24, pal.primary, [0, 0.42, 0.28]), // heavy brow ridge
-          // Protruding curved ivory tusks!
-          cone(0.08, 0.36, 5, 0xfff8e6, [-0.2, 0.14, 0.42], [0.35, 0, 0.22]),
-          cone(0.08, 0.36, 5, 0xfff8e6, [0.2, 0.14, 0.42], [0.35, 0, -0.22]),
-          box(0.11, 0.08, 0.06, 0xffd23f, [-0.15, 0.32, 0.38]),
-          box(0.11, 0.08, 0.06, 0xffd23f, [0.15, 0.32, 0.38]),
-          cone(0.1, 0.26, 4, pal.skin, [-0.46, 0.28, 0], [0, 0, 1.2]),
-          cone(0.1, 0.26, 4, pal.skin, [0.46, 0.28, 0], [0, 0, -1.2]),
-        ];
-        addHatParts(head, hatId, 0.66);
-        add(headPivot, head);
-        leftArm.position.set(-0.74, 1.42, 0);
-        rightArm.position.set(0.74, 1.42, 0);
-        leftLeg.position.set(-0.28, 0.56, 0);
-        rightLeg.position.set(0.28, 0.56, 0);
-        bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-        add(leftArm, [cyl(0.2, 0.17, 0.58, 6, pal.primary, [0, -0.26, 0]), dodec(0.2, pal.skin, [0, -0.58, 0.04])]);
-        add(rightArm, [cyl(0.2, 0.17, 0.58, 6, pal.primary, [0, -0.26, 0]), dodec(0.2, pal.skin, [0, -0.58, 0.04])]);
-        add(leftLeg, [cyl(0.22, 0.18, 0.44, 6, pal.primary, [0, -0.2, 0]), box(0.32, 0.2, 0.42, pal.boots, [0, -0.48, 0.08])]);
-        add(rightLeg, [cyl(0.22, 0.18, 0.44, 6, pal.primary, [0, -0.2, 0]), box(0.32, 0.2, 0.42, pal.boots, [0, -0.48, 0.08])]);
-
-        weaponPivot.position.set(0.06, -0.5, 0.16);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.07, 0.075, 1.75, 6, pal.secondary, [0, 0.42, 0.18], [0.35, 0, 0]),
-          box(0.72, 0.52, 0.12, pal.weapon, [0, 1.15, 0.45], [0.35, 0, 0]),
-          box(0.8, 0.44, 0.08, 0xe2e8f0, [0, 1.15, 0.45], [0.35, 0, 0]),
-        ]);
-        break;
-      }
-
-      case 'Roberto': {
-        // Floating hooded spectral reaper w/ glowing mint eyes & curved Grim Scythe!
-        hoverMode = 'float';
-        add(bodyPivot, [
-          cone(0.56, 1.38, 7, pal.primary, [0, 0.98, 0]),
-          cone(0.2, 0.46, 4, pal.secondary, [-0.34, 0.3, 0.16], [Math.PI, 0, 0.16]),
-          cone(0.2, 0.5, 4, pal.secondary, [0.34, 0.28, 0.16], [Math.PI, 0, -0.16]),
-          cone(0.22, 0.52, 4, pal.secondary, [0, 0.26, -0.34], [Math.PI, 0, 0]),
-          cyl(0.42, 0.46, 0.14, 7, pal.secondary, [0, 1.44, 0]),
-        ]);
-        headPivot.position.set(0, 1.54, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.4, pal.primary, [0, 0.28, 0]),
-          cone(0.32, 0.52, 5, pal.primary, [0, 0.54, -0.22], [-0.6, 0, 0]),
-          box(0.38, 0.34, 0.24, 0x090812, [0, 0.24, 0.24]),
-          box(0.11, 0.08, 0.08, pal.accent, [-0.11, 0.28, 0.37]),
-          box(0.11, 0.08, 0.08, pal.accent, [0.11, 0.28, 0.37]),
-        ];
-        addHatParts(head, hatId, 0.68);
-        add(headPivot, head);
-        leftArm.position.set(-0.44, 1.34, 0.04);
-        rightArm.position.set(0.44, 1.34, 0.04);
-        leftLeg.position.set(-0.16, 0.4, 0);
-        rightLeg.position.set(0.16, 0.4, 0);
-        bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-        add(leftArm, [cone(0.18, 0.56, 5, pal.secondary, [0, -0.26, 0.08], [0.25, 0, 0.15])]);
-        add(rightArm, [cone(0.18, 0.56, 5, pal.secondary, [0, -0.26, 0.08], [0.25, 0, -0.15])]);
-        weaponPivot.position.set(0.06, -0.44, 0.18);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.05, 0.055, 2.2, 6, 0x3b2d4d, [0, 0.5, 0.18], [0.26, 0, 0]),
-          // Iconic curved Grim Scythe crescent blade!
-          torus(0.56, 0.09, 4, 10, pal.weapon, [-0.46, 1.48, 0.48], [0.26, 0, -0.35], undefined, Math.PI * 0.72),
-          torus(0.62, 0.04, 4, 10, pal.accent, [-0.48, 1.48, 0.48], [0.26, 0, -0.35], undefined, Math.PI * 0.68),
-        ]);
-        break;
-      }
-
-      case 'Robinette': {
-        // Feathered emerald archer cap + quiver + strung Longbow!
-        add(bodyPivot, [
-          cyl(0.32, 0.44, 0.88, 7, pal.primary, [0, 1.02, 0]),
-          cyl(0.4, 0.42, 0.14, 7, pal.secondary, [0, 0.8, 0]),
-          box(0.16, 0.14, 0.1, pal.accent, [0, 0.8, 0.39]),
-          // Leather quiver packed with feathered arrows on back!
-          cyl(0.16, 0.14, 0.72, 6, pal.secondary, [0.16, 1.18, -0.34], [0.15, 0, -0.35]),
-          cone(0.07, 0.18, 4, 0xff4d5e, [0.28, 1.56, -0.38]),
-          cone(0.07, 0.18, 4, pal.accent, [0.18, 1.58, -0.3]),
-        ]);
-        headPivot.position.set(0, 1.52, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.34, pal.skin, [0, 0.24, 0]),
-          box(0.09, 0.1, 0.06, 0x161b26, [-0.12, 0.27, 0.3]),
-          box(0.09, 0.1, 0.06, 0x161b26, [0.12, 0.27, 0.3]),
-          // Iconic jaunty Robin Hood feathered cap!
-          cone(0.4, 0.44, 6, pal.primary, [0, 0.56, -0.04], [-0.35, 0, 0]),
-          cyl(0.38, 0.36, 0.1, 7, 0x1c6e38, [0, 0.4, 0]),
-          cone(0.08, 0.48, 4, 0xff3b5c, [0.26, 0.68, -0.06], [-0.2, 0, -0.52]), // crimson feather!
-        ];
-        addHatParts(head, hatId, 0.72);
-        add(headPivot, head);
-        attachStdLimbs(pal.primary, pal.skin, pal.secondary, pal.boots, 0.42, 0.18, 0.62, 1.32);
-        weaponPivot.position.set(0.06, -0.4, 0.24);
-        rightArm.add(weaponPivot);
-        // Strung Longbow + nocked glowing arrow!
-        add(weaponPivot, [
-          torus(0.62, 0.055, 5, 10, pal.weapon, [0, 0.12, 0.16], [0, Math.PI * 0.5, -Math.PI * 0.45], undefined, Math.PI * 0.9),
-          cyl(0.02, 0.02, 1.15, 4, 0xfff4d6, [0, 0.12, -0.02]),
-          cyl(0.03, 0.03, 1.05, 5, pal.accent, [0, 0.12, 0.34], [Math.PI * 0.5, 0, 0]),
-          cone(0.09, 0.22, 4, 0xffffff, [0, 0.12, 0.88], [Math.PI * 0.5, 0, 0]),
-        ]);
-        break;
-      }
-
-      case 'Spaceman': {
-        // Chunky astronaut suit + bubble helmet + twin-thruster Jetpack!
-        hoverMode = 'float';
-        add(bodyPivot, [
-          box(0.76, 0.84, 0.54, pal.primary, [0, 1.06, 0]),
-          box(0.46, 0.32, 0.12, pal.secondary, [0, 1.16, 0.28]),
-          box(0.14, 0.12, 0.14, pal.accent, [-0.1, 1.16, 0.3]),
-          box(0.12, 0.12, 0.14, 0x52f2ff, [0.12, 1.16, 0.3]),
-          cyl(0.42, 0.44, 0.14, 8, pal.accent, [0, 0.72, 0]),
-          // Twin-thruster Jetpack on back!
-          box(0.58, 0.66, 0.26, 0xcbd5e1, [0, 1.14, -0.38]),
-          cyl(0.14, 0.16, 0.56, 7, pal.secondary, [-0.22, 1.1, -0.44]),
-          cyl(0.14, 0.16, 0.56, 7, pal.secondary, [0.22, 1.1, -0.44]),
-          cone(0.13, 0.32, 6, 0xff9f1c, [-0.22, 0.66, -0.44], [Math.PI, 0, 0]),
-          cone(0.13, 0.32, 6, 0xff9f1c, [0.22, 0.66, -0.44], [Math.PI, 0, 0]),
-        ]);
-        headPivot.position.set(0, 1.54, 0);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          cyl(0.38, 0.42, 0.12, 8, pal.accent, [0, 0.04, 0]),
-          // Oversized Bubble Helmet + dark reflective faceplate visor!
-          ico(0.44, 0x9ee8ff, [0, 0.38, 0]),
-          dodec(0.34, 0x162038, [0, 0.38, 0.12], undefined, [1.02, 0.86, 0.9]),
-          box(0.16, 0.08, 0.06, 0xffffff, [0.16, 0.5, 0.42], [0, 0.2, -0.3]),
-        ];
-        addHatParts(head, hatId, 0.82);
-        add(headPivot, head);
-        attachStdLimbs(pal.primary, pal.accent, pal.primary, pal.boots, 0.5, 0.21, 0.62, 1.34);
-        weaponPivot.position.set(0.06, -0.44, 0.2);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          cyl(0.12, 0.1, 0.65, 7, pal.secondary, [0, 0.1, 0.24], [Math.PI * 0.5, 0, 0]),
-          torus(0.22, 0.045, 5, 10, pal.accent, [0, 0.1, 0.62]),
-        ]);
-        addGlowOrb(weaponPivot, new THREE.IcosahedronGeometry(0.17, 0), [0, 0.1, 0.68]);
-        break;
-      }
-
-      case 'TonyMcZoom': {
-        // Neon Cyber-Skater riding a GLOWING NEON HOVERBOARD!
-        hoverMode = 'hoverboard';
-        const deckH = 0.42;
-        boardPivot = new THREE.Group();
-        boardPivot.position.set(0, 0.24, 0);
-        bodyPivot.add(boardPivot);
-        add(boardPivot, [
-          box(0.76, 0.09, 1.62, pal.secondary, [0, 0.12, 0]),
-          box(0.62, 0.1, 1.48, pal.primary, [0, 0.13, 0]),
-          box(0.28, 0.11, 1.54, pal.accent, [0, 0.14, 0]),
-          cone(0.38, 0.38, 4, pal.primary, [0, 0.14, 0.96], [Math.PI * 0.5, Math.PI * 0.25, 0]),
-        ]);
-        // Glowing plasma hover-thruster discs underneath hoverboard!
-        addGlowOrb(boardPivot, new THREE.CylinderGeometry(0.24, 0.28, 0.08, 8), [0, 0.02, 0.48]);
-        addGlowOrb(boardPivot, new THREE.CylinderGeometry(0.24, 0.28, 0.08, 8), [0, 0.02, -0.48]);
-
-        add(bodyPivot, [
-          box(0.68, 0.8, 0.44, pal.primary, [0, deckH + 1.02, 0]),
-          box(0.24, 0.78, 0.46, pal.secondary, [0, deckH + 1.02, 0]),
-          box(0.72, 0.12, 0.48, pal.accent, [0, deckH + 0.68, 0]),
-        ]);
-        headPivot.position.set(0, deckH + 1.48, 0.02);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          dodec(0.34, pal.skin, [0, 0.24, 0]),
-          // Spiky anime hair!
-          cone(0.18, 0.42, 4, pal.primary, [0, 0.56, -0.06], [-0.4, 0, 0]),
-          cone(0.14, 0.34, 4, pal.primary, [-0.22, 0.5, -0.08], [-0.3, 0, 0.45]),
-          cone(0.14, 0.34, 4, pal.primary, [0.22, 0.5, -0.08], [-0.3, 0, -0.45]),
-          // Glowing neon cyber-visor shades!
-          box(0.48, 0.15, 0.12, pal.accent, [0, 0.28, 0.3]),
-          box(0.42, 0.05, 0.13, 0xffffff, [0, 0.31, 0.31]),
-        ];
-        addHatParts(head, hatId, 0.68);
-        add(headPivot, head);
-        leftArm.position.set(-0.44, deckH + 1.32, 0);
-        rightArm.position.set(0.44, deckH + 1.32, 0);
-        leftLeg.position.set(-0.18, deckH + 0.58, 0.2);
-        rightLeg.position.set(0.18, deckH + 0.58, -0.2);
-        bodyPivot.add(leftArm, rightArm, leftLeg, rightLeg);
-        add(leftArm, [cyl(0.1, 0.09, 0.48, 6, pal.primary, [0, -0.22, 0]), box(0.15, 0.15, 0.15, pal.accent, [0, -0.48, 0])]);
-        add(rightArm, [cyl(0.1, 0.09, 0.48, 6, pal.primary, [0, -0.22, 0]), box(0.15, 0.15, 0.15, pal.accent, [0, -0.48, 0])]);
-        add(leftLeg, [cyl(0.11, 0.1, 0.44, 6, pal.secondary, [0, -0.2, 0]), box(0.24, 0.14, 0.34, pal.boots, [0, -0.48, 0.04])]);
-        add(rightLeg, [cyl(0.11, 0.1, 0.44, 6, pal.secondary, [0, -0.2, 0]), box(0.24, 0.14, 0.34, pal.boots, [0, -0.48, 0.04])]);
-        weaponPivot.position.set(0.05, -0.42, 0.22);
-        rightArm.add(weaponPivot);
-        addGlowOrb(weaponPivot, new THREE.ConeGeometry(0.11, 0.68, 4), [0, 0.18, 0.2]);
-        break;
-      }
-
-      case 'Vlad': {
-        // SCULPTED GOTHIC VAMPIRE LORD — dramatic flared baroque coat, jagged high crimson collar & blood chalice!
-        hoverMode = 'float';
-        add(bodyPivot, [
-          lathePart(
-            [
-              [0.54, 0.48],
-              [0.40, 0.76],
-              [0.32, 1.02],
-              [0.42, 1.38],
-              [0.30, 1.52],
-            ],
-            10,
-            pal.primary,
-          ),
-          box(0.28, 0.64, 0.10, pal.secondary, [0, 1.12, 0.32]),
-          box(0.14, 0.24, 0.12, 0xf7eed8, [0, 1.40, 0.34]),
-          octa(0.095, pal.accent, [0, 1.34, 0.40]),
-          // Dramatic sculpted bat-wing gothic high collar!
-          extrudePolyPart(
-            [
-              [-0.44, 0.0],
-              [0.44, 0.0],
-              [0.58, 0.56],
-              [0.24, 0.48],
-              [0.0, 0.62],
-              [-0.24, 0.48],
-              [-0.58, 0.56],
-            ],
-            0.07,
-            0.015,
-            pal.primary,
-            [0, 1.42, -0.22],
-            [-0.26, 0, 0],
-          ),
-          extrudePolyPart(
-            [
-              [-0.36, 0.04],
-              [0.36, 0.04],
-              [0.46, 0.48],
-              [0.0, 0.52],
-              [-0.46, 0.48],
-            ],
-            0.05,
-            0.01,
-            pal.secondary,
-            [0, 1.44, -0.17],
-            [-0.26, 0, 0],
-          ),
-        ]);
-        headPivot.position.set(0, 1.54, 0.04);
-        bodyPivot.add(headPivot);
-        const head: ColoredPartSpec[] = [
-          lathePart([[0.16, 0.02], [0.32, 0.18], [0.34, 0.36], [0.24, 0.52]], 10, pal.skin),
-          // Swept aristocratic black hair with widow's peak
-          dodec(0.36, 0x100b18, [0, 0.38, -0.06], undefined, [1.05, 0.85, 1.05]),
-          cone(0.12, 0.22, 3, 0x100b18, [0, 0.48, 0.28], [Math.PI, 0, 0]),
-          cone(0.035, 0.11, 3, 0xffffff, [-0.07, 0.12, 0.32], [Math.PI, 0, 0]),
-          cone(0.035, 0.11, 3, 0xffffff, [0.07, 0.12, 0.32], [Math.PI, 0, 0]),
-        ];
-        addHatParts(head, hatId, 0.64);
-        add(headPivot, head);
-        addGlowOrb(headPivot, new THREE.BoxGeometry(0.11, 0.07, 0.06), [-0.12, 0.28, 0.32]);
-        addGlowOrb(headPivot, new THREE.BoxGeometry(0.11, 0.07, 0.06), [0.12, 0.28, 0.32]);
-
-        capePivot = new THREE.Group();
-        capePivot.position.set(0, 1.44, -0.28);
-        bodyPivot.add(capePivot);
-        add(capePivot, buildSculptedCapeParts(pal.primary, pal.secondary, 1.02, 1.32));
-        attachStdLimbs(pal.primary, pal.skin, pal.primary, pal.boots, 0.46, 0.19, 0.62, 1.34);
-
-        weaponPivot.position.set(0.05, -0.44, 0.18);
-        rightArm.add(weaponPivot);
-        add(weaponPivot, [
-          lathePart([[0.03, -0.5], [0.055, 0.3], [0.07, 1.05], [0.12, 1.18]], 8, 0x261224, [0, 0.28, 0.14], [0.22, 0, 0]),
-          torus(0.24, 0.042, 6, 12, pal.secondary, [0, 1.32, 0.36]),
-        ]);
-        addGlowOrb(weaponPivot, new THREE.OctahedronGeometry(0.20, 1), [0, 1.32, 0.36]);
-        break;
-      }
-    }
+    // Sprint 3A stylized hero sculpts (shared chunky proportions; see StylizedHeroParts.ts)
+    buildStylizedHero(ctx);
+    tailPivot = ctx.tailPivot;
+    capePivot = ctx.capePivot;
+    boardPivot = ctx.boardPivot;
+    leftWingPivot = ctx.leftWingPivot;
+    rightWingPivot = ctx.rightWingPivot;
+    auraRing = ctx.auraRing;
+    hoverMode = ctx.hoverMode;
 
     return {
       characterId,
@@ -2143,11 +781,8 @@ export class ProceduralLowPolyPack implements IAssetPack {
 
     const isT2 = tier === 2;
     const isT3 = tier >= 3;
-    const barkLight = isT3 ? 0x6e3a28 : isT2 ? 0x5c4c70 : 0x826033;
-    const barkMid = isT3 ? 0x52291c : isT2 ? 0x453759 : 0x634723;
-    const barkDark = isT3 ? 0x361914 : isT2 ? 0x2f2440 : 0x422e16;
-    const mossCol = isT3 ? 0xb83824 : isT2 ? 0x6945a8 : 0x46732a;
     const eyeHex = isT3 ? 0xff2e44 : isT2 ? 0x6ef7ff : 0x00f5ff;
+    const entParts = entRigParts(tier);
 
     const barkMat = createMkToonMaterial({
       color: 0xffffff,
@@ -2171,77 +806,44 @@ export class ProceduralLowPolyPack implements IAssetPack {
     const add = (p: THREE.Object3D, parts: readonly ColoredPartSpec[]) =>
       attachOutlinedParts(p, parts, barkMat, outlineMat, outlines, geometriesToDispose);
 
-    // Muscular humanoid wooden legs with splayed tree-root feet + chunky waist block + broad V-tapered bark torso!
-    add(root, [
-      // Left rooted tree-trunk leg (foot -> shin -> thigh)
-      box(0.95, 0.45, 1.35, barkDark, [-0.92, 0.22, 0.14]),
-      cone(0.32, 0.85, 5, barkDark, [-1.25, 0.22, 0.65], [0.95, 0, 0.5]),
-      box(0.86, 1.55, 0.92, barkMid, [-0.90, 1.15, 0.04], [-0.08, 0, 0.05]),
-      box(0.92, 1.45, 0.98, barkLight, [-0.84, 2.45, 0.08], [0.06, 0, -0.04]),
-      // Right rooted tree-trunk leg
-      box(0.95, 0.45, 1.35, barkDark, [0.92, 0.22, 0.14]),
-      cone(0.32, 0.85, 5, barkDark, [1.25, 0.22, 0.65], [0.95, 0, -0.5]),
-      box(0.86, 1.55, 0.92, barkMid, [0.90, 1.15, 0.04], [-0.08, 0, -0.05]),
-      box(0.92, 1.45, 0.98, barkLight, [0.84, 2.45, 0.08], [0.06, 0, 0.04]),
-      // Chunky carved wooden pelvis & waist
-      box(2.15, 0.85, 1.28, barkDark, [0, 3.32, 0.0]),
-      // Broad muscular V-tapered gnarled bark chest & shoulders!
-      box(2.85, 2.35, 1.65, barkLight, [0, 4.82, 0.05]),
-      box(3.45, 1.35, 1.55, barkMid, [0, 5.55, 0.0]),
-      // Mossy shoulder bark ridges
-      box(1.15, 0.36, 1.25, mossCol, [-1.18, 6.26, -0.05], [0, 0, 0.16]),
-      box(1.15, 0.36, 1.25, mossCol, [1.18, 6.26, -0.05], [0, 0, -0.16]),
-      // Towering carved wooden scowling rectangular Ent Head inset into chest/shoulders!
-      box(1.62, 2.15, 1.35, barkLight, [0, 5.55, 0.72]),
-      box(1.78, 0.42, 0.56, barkDark, [0, 6.08, 1.26]), // heavy angry carved brow
-      box(1.18, 0.58, 0.42, 0x160e0a, [0, 5.05, 1.26]), // deep carved scowling mouth
-      box(0.96, 0.16, 0.48, barkMid, [0, 5.26, 1.26]), // wooden tooth lip
-      // Mossy forehead crown ridges
-      box(0.54, 0.46, 0.52, mossCol, [-0.42, 6.66, 0.65], [0, 0, 0.25]),
-      box(0.54, 0.46, 0.52, mossCol, [0.42, 6.66, 0.65], [0, 0, -0.25]),
-    ]);
+    // Sprint 3A sculpt: rooted gnarled legs, V-tapered lathe bark torso with ridges, carved scowling
+    // face (V brows, branch nose, toothy maw, root beard), mossy shoulders (see StylizedCreatureParts).
+    add(root, entParts.body);
 
-    // Glowing fierce bright CYAN triangular/angled eyes!
-    const eyeGeo = new THREE.BoxGeometry(0.36, 0.24, 0.18);
+    // Glowing fierce angled eyes under the V brows
+    const eyeGeo = new THREE.BoxGeometry(0.36, 0.22, 0.18);
     geometriesToDispose.push(eyeGeo);
     const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
-    leftEye.position.set(-0.42, 5.78, 1.38);
-    leftEye.rotation.z = -0.18;
+    leftEye.position.set(-0.42, 5.74, 1.38);
+    leftEye.rotation.z = -0.22;
     const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
-    rightEye.position.set(0.42, 5.78, 1.38);
-    rightEye.rotation.z = 0.18;
+    rightEye.position.set(0.42, 5.74, 1.38);
+    rightEye.rotation.z = 0.22;
     root.add(leftEye, rightEye);
 
-    // Jagged sprouting gnarled branch-antler spikes rising dramatically from shoulders & back!
+    // Gnarled branch antlers (bark) + faceted leafy canopy crown (separate foliage-textured mesh)
     crownGroup.position.set(0, 6.15, -0.15);
     root.add(crownGroup);
-    add(crownGroup, [
-      cone(0.34, 2.35, 5, barkDark, [-1.45, 1.05, -0.15], [-0.15, 0, 0.48]),
-      cone(0.24, 1.75, 5, barkMid, [-2.45, 0.52, 0.05], [-0.10, 0, 0.92]),
-      cone(0.34, 2.25, 5, barkDark, [1.45, 0.98, -0.15], [-0.15, 0, -0.48]),
-      cone(0.22, 1.55, 5, barkMid, [2.35, 0.48, 0.05], [-0.10, 0, -0.88]),
-      cone(0.26, 1.50, 5, mossCol, [0.0, 0.95, -0.45], [-0.35, 0, 0]),
-    ]);
+    add(crownGroup, entParts.crown);
+    if (entParts.crownAlt) {
+      const leafMat = createMkToonMaterial({
+        color: 0xffffff,
+        map: this.textures.foliage_oak,
+        mapStrength: 0.55,
+        vertexColors: true,
+        rimStrength: 0.3,
+        rimColor: eyeHex,
+      });
+      toonMaterials.push(leafMat);
+      attachOutlinedParts(crownGroup, entParts.crownAlt, leafMat, outlineMat, outlines, geometriesToDispose);
+    }
 
-    // COLOSSAL LONG TREE-TRUNK ARMS ending in massive blocky wooden fists!
+    // Long branch arms (pivot at the shoulder) ending in knotted fists with root-claw fingers
     leftArm.position.set(-2.12, 5.55, 0.10);
     rightArm.position.set(2.12, 5.55, 0.10);
     root.add(leftArm, rightArm);
-    add(leftArm, [
-      box(1.05, 2.25, 1.05, barkMid, [-0.24, -1.05, 0.12], [-0.12, 0, -0.18]),
-      box(1.18, 2.45, 1.18, barkLight, [-0.62, -2.95, 0.42], [-0.28, 0, -0.06]),
-      box(0.55, 0.85, 0.42, mossCol, [-0.88, -2.25, 0.35]),
-      // Massive chunky carved wooden knuckle-fist!
-      box(1.42, 1.32, 1.48, barkDark, [-0.68, -4.45, 0.72]),
-      box(1.36, 0.34, 0.36, barkLight, [-0.68, -4.75, 1.38]),
-    ]);
-    add(rightArm, [
-      box(1.05, 2.25, 1.05, barkMid, [0.24, -1.05, 0.12], [-0.12, 0, 0.18]),
-      box(1.18, 2.45, 1.18, barkLight, [0.62, -2.95, 0.42], [-0.28, 0, 0.06]),
-      box(0.55, 0.85, 0.42, mossCol, [0.88, -2.25, 0.35]),
-      box(1.42, 1.32, 1.48, barkDark, [0.68, -4.45, 0.72]),
-      box(1.36, 0.34, 0.36, barkLight, [0.68, -4.75, 1.38]),
-    ]);
+    add(leftArm, entParts.leftArm);
+    add(rightArm, entParts.rightArm);
 
     return {
       kind: 'Ent',
@@ -2294,60 +896,32 @@ export class ProceduralLowPolyPack implements IAssetPack {
     const add = (p: THREE.Object3D, parts: readonly ColoredPartSpec[]) =>
       attachOutlinedParts(p, parts, mat, outlineMat, outlines, geometriesToDispose);
 
-    // Tall obsidian-and-gold jackal pharaoh body + broad gilded pectoral collar + kilt
-    add(root, [
-      cyl(0.88, 1.35, 2.2, 8, 0xf2e6c9, [0, 1.2, 0]),
-      box(0.56, 1.9, 0.24, trimHex, [0, 1.15, 0.96]),
-      box(0.32, 1.85, 0.28, 0xffd23f, [0, 1.15, 0.98]),
-      cyl(1.18, 0.78, 1.85, 7, 0x1c1a29, [0, 3.05, 0]),
-      cyl(1.38, 1.05, 0.48, 8, 0xffc83b, [0, 3.82, 0]), // broad golden pharaoh collar
-      cyl(1.22, 1.1, 0.16, 8, trimHex, [0, 3.9, 0.04]),
-      // Jackal head + elongated black canine snout + tall vertical Anubis ears!
-      dodec(0.76, 0x191724, [0, 4.65, 0.1]),
-      cone(0.34, 1.15, 5, 0x191724, [0, 4.5, 0.88], [Math.PI * 0.52, 0, 0]),
-      cone(0.22, 1.25, 4, 0x191724, [-0.42, 5.65, -0.05], [0.05, 0, 0.12]),
-      cone(0.22, 1.25, 4, 0x191724, [0.42, 5.65, -0.05], [0.05, 0, -0.12]),
-      cone(0.12, 0.95, 4, 0xffc83b, [-0.42, 5.58, 0.04], [0.05, 0, 0.12]),
-      cone(0.12, 0.95, 4, 0xffc83b, [0.42, 5.58, 0.04], [0.05, 0, -0.12]),
-      // Striped Gold-and-Lapis Nemes Headdress flaps
-      box(1.92, 1.12, 0.56, 0xffc83b, [0, 4.45, -0.18]),
-      box(1.98, 0.18, 0.6, trimHex, [0, 4.78, -0.18]),
-      box(1.98, 0.18, 0.6, trimHex, [0, 4.42, -0.18]),
-      box(1.98, 0.18, 0.6, trimHex, [0, 4.08, -0.18]),
-    ]);
+    // Sprint 3A sculpt: long linen robe + gold apron, obsidian V-torso, layered usekh collar,
+    // striped gold/lapis nemes with lappets, jackal head with long muzzle & tall ears.
+    const phParts = pharaohRigParts(trimHex, gemHex);
+    add(root, phParts.body);
 
-    const eyeGeo = new THREE.BoxGeometry(0.24, 0.14, 0.16);
+    const eyeGeo = new THREE.BoxGeometry(0.22, 0.12, 0.16);
     geometriesToDispose.push(eyeGeo);
     const lEye = new THREE.Mesh(eyeGeo, glowMat);
-    lEye.position.set(-0.34, 4.76, 0.72);
+    lEye.position.set(-0.25, 4.86, 0.8);
+    lEye.rotation.z = -0.25;
     const rEye = new THREE.Mesh(eyeGeo, glowMat);
-    rEye.position.set(0.34, 4.76, 0.72);
+    rEye.position.set(0.25, 4.86, 0.8);
+    rEye.rotation.z = 0.25;
     root.add(lEye, rEye);
 
-    // Floating Golden Sun-Disc Crown!
+    // Floating golden sun-disc crown (lifted above the ears; group Y is driven by the animator)
     crownGroup.position.set(0, 5.95, 0.05);
     root.add(crownGroup);
-    add(crownGroup, [
-      torus(0.74, 0.12, 6, 12, 0xffd23f, [0, 0.2, 0]),
-      octa(0.42, gemHex, [0, 0.2, 0]),
-    ]);
+    add(crownGroup, phParts.crown);
 
+    // Arms (pivot at the shoulder): gold pauldrons/bracers, crook (left) + towering ankh-was staff (right)
     leftArm.position.set(-1.35, 3.75, 0.1);
     rightArm.position.set(1.35, 3.75, 0.1);
     root.add(leftArm, rightArm);
-    add(leftArm, [
-      dodec(0.45, 0xffc83b, [0, 0, 0]),
-      cyl(0.26, 0.22, 1.75, 6, 0x1c1a29, [-0.12, -0.9, 0.22], [-0.35, 0, -0.1]),
-      cyl(0.28, 0.28, 0.26, 7, 0xffc83b, [-0.15, -1.52, 0.45], [-0.35, 0, 0]),
-    ]);
-    add(rightArm, [
-      dodec(0.45, 0xffc83b, [0, 0, 0]),
-      cyl(0.26, 0.22, 1.75, 6, 0x1c1a29, [0.12, -0.9, 0.22], [-0.35, 0, 0.1]),
-      // Towering Golden Ankh-Scepter Staff!
-      cyl(0.11, 0.12, 4.8, 6, 0xffc83b, [0.22, 0.2, 0.82], [0.24, 0, 0]),
-      torus(0.52, 0.1, 6, 10, 0xffd23f, [0.22, 2.75, 1.42]),
-      box(0.88, 0.18, 0.18, 0xffd23f, [0.22, 2.05, 1.25]),
-    ]);
+    add(leftArm, phParts.leftArm);
+    add(rightArm, phParts.rightArm);
 
     return {
       kind: 'Pharaoh',
@@ -2382,7 +956,7 @@ export class ProceduralLowPolyPack implements IAssetPack {
       mapStrength: 0.5,
       vertexColors: true,
       emissive: 0x3b186e,
-      emissiveIntensity: 0.42,
+      emissiveIntensity: 0.3,
       rimStrength: 0.65,
       rimColor: 0x80faff,
     });
@@ -2399,62 +973,32 @@ export class ProceduralLowPolyPack implements IAssetPack {
     const add = (p: THREE.Object3D, parts: readonly ColoredPartSpec[]) =>
       attachOutlinedParts(p, parts, ghostMat, outlineMat, outlines, geometriesToDispose);
 
-    // Colossal hovering tattered royal spectral body & giant horned skull head
-    add(root, [
-      cone(2.25, 5.2, 8, 0x2a1d4a, [0, 3.8, 0]),
-      cone(1.65, 3.6, 8, 0x4b2f85, [0, 4.4, 0.25]),
-      // Floating jagged ectoplasm robe tails
-      cone(0.7, 2.2, 5, 0x5c3aa6, [-1.45, 1.35, 0.6], [Math.PI, 0, 0.16]),
-      cone(0.7, 2.4, 5, 0x5c3aa6, [1.45, 1.35, 0.6], [Math.PI, 0, -0.16]),
-      cone(0.75, 2.6, 5, 0x3f2475, [0, 1.2, -1.4], [Math.PI, 0, 0]),
-      cone(0.65, 2.0, 5, 0x62f5ff, [0, 1.45, 1.4], [Math.PI, 0, 0]),
-      // Royal spectral shoulder mantle
-      cyl(1.85, 2.15, 0.68, 8, 0x6f32a8, [0, 5.75, 0]),
-      // Colossal ghostly skull visage!
-      dodec(1.58, 0xd8f3ff, [0, 7.1, 0.2], undefined, [1.08, 1.04, 1.0]),
-      box(1.45, 0.72, 1.05, 0xc9e8f5, [0, 5.85, 0.72]),
-      box(1.15, 0.24, 0.3, 0x0b0817, [0, 5.8, 1.24]), // gaping spectral maw
-      box(0.55, 0.55, 0.36, 0x0b0817, [-0.54, 7.15, 1.44]),
-      box(0.55, 0.55, 0.36, 0x0b0817, [0.54, 7.15, 1.44]),
-    ]);
+    // Sprint 3A sculpt: tattered two-layer royal robe, ermine mantle, iron chain draped across the
+    // chest, giant skull with jaw/teeth & deep sockets, spectral beard wisps (see StylizedCreatureParts).
+    const bobParts = bigBobRigParts();
+    add(root, bobParts.body);
 
     const eyeGeo = new THREE.OctahedronGeometry(0.28, 0);
     geometriesToDispose.push(eyeGeo);
     const lEye = new THREE.Mesh(eyeGeo, eyeMat);
-    lEye.position.set(-0.54, 7.18, 1.62);
+    lEye.position.set(-0.54, 7.15, 1.68);
+    lEye.scale.set(1, 1.25, 0.7);
     const rEye = new THREE.Mesh(eyeGeo, eyeMat);
-    rEye.position.set(0.54, 7.18, 1.62);
+    rEye.position.set(0.54, 7.15, 1.68);
+    rEye.scale.set(1, 1.25, 0.7);
     root.add(lEye, rEye);
 
-    // Gigantic floating Golden Royal Crown with glowing amethyst jewels!
+    // Gigantic floating gold crown with tall jeweled points + spectral halo (group Y driven by animator)
     crownGroup.position.set(0, 8.85, 0.15);
     root.add(crownGroup);
-    add(crownGroup, [
-      cyl(1.55, 1.25, 0.95, 8, 0xffd23f, [0, 0.45, 0]),
-      cone(0.32, 0.85, 4, 0xffe45e, [0, 1.25, 1.25]),
-      cone(0.32, 0.85, 4, 0xffe45e, [-1.1, 1.2, 0.6]),
-      cone(0.32, 0.85, 4, 0xffe45e, [1.1, 1.2, 0.6]),
-      cone(0.32, 0.85, 4, 0xffe45e, [-0.9, 1.2, -0.9]),
-      cone(0.32, 0.85, 4, 0xffe45e, [0.9, 1.2, -0.9]),
-      octa(0.38, 0xff2ec4, [0, 0.5, 1.45]),
-      torus(2.2, 0.12, 5, 14, 0x70f5ff, [0, 0.2, 0], [Math.PI * 0.5, 0, 0]),
-    ]);
+    add(crownGroup, bobParts.crown);
 
+    // Flared tattered sleeves (pivot at the shoulder) with skeletal claws, manacles and dangling chains
     leftArm.position.set(-2.15, 5.45, 0.25);
     rightArm.position.set(2.15, 5.45, 0.25);
     root.add(leftArm, rightArm);
-    add(leftArm, [
-      cone(0.75, 2.8, 6, 0x3b246e, [-0.5, -1.0, 0.55], [0.7, 0, 0.3]),
-      dodec(0.68, 0xd8f3ff, [-0.95, -2.05, 1.45]),
-      cone(0.18, 0.95, 4, 0x70f5ff, [-1.15, -2.35, 1.95], [1.1, 0, 0.15]),
-      cone(0.18, 0.95, 4, 0x70f5ff, [-0.75, -2.35, 1.95], [1.1, 0, -0.15]),
-    ]);
-    add(rightArm, [
-      cone(0.75, 2.8, 6, 0x3b246e, [0.5, -1.0, 0.55], [0.7, 0, -0.3]),
-      dodec(0.68, 0xd8f3ff, [0.95, -2.05, 1.45]),
-      cone(0.18, 0.95, 4, 0x70f5ff, [1.15, -2.35, 1.95], [1.1, 0, -0.15]),
-      cone(0.18, 0.95, 4, 0x70f5ff, [0.75, -2.35, 1.95], [1.1, 0, 0.15]),
-    ]);
+    add(leftArm, bobParts.leftArm);
+    add(rightArm, bobParts.rightArm);
 
     return {
       kind: 'BigBob',
@@ -2483,117 +1027,232 @@ export class ProceduralLowPolyPack implements IAssetPack {
     const extraMaterials: THREE.Material[] = [];
     const outlines: THREE.Mesh[] = [];
 
+    // Sprint 3A: articulated obsidian-plate Overlord w/ gold trim, layered pauldrons, tattered cape,
+    // molten rune core, floating segmented crown & Fresnel hex-rune energy barrier.
+    // 10 meshes total: body(+outline), crown(+outline), crown glow, 2 arms(+outline), shield.
+    const OBS = 0x1b1526;
+    const OBS2 = 0x2c2340;
+    const GOLD = 0xf2b33d;
+    const GOLD_D = 0xa8742a;
+    const CRIM = 0x8a1a2e;
+    const CRIM_D = 0x5c1020;
+    const GRIP = 0x2a1c14;
+    // HDR glow keys (boosted after merge so they read as emissive under the toon lighting)
+    const RUNE = 0xff7a1e;
+    const EYE = 0xff4121;
+    const CORE = 0xffb348;
+    const glowKeys: ReadonlyArray<readonly [number, number]> = [[RUNE, 3.4], [EYE, 4.2], [CORE, 3.8]];
+
     const armorMat = createMkToonMaterial({
       color: 0xffffff,
       map: this.textures.citadel_obsidian,
-      mapStrength: 0.55,
+      mapStrength: 0.45,
       vertexColors: true,
-      emissive: 0x360c28,
-      emissiveIntensity: 0.35,
-      rimStrength: 0.58,
-      rimColor: 0xffd24c,
-      gloss: 0.7,
+      emissive: 0x1a0610,
+      emissiveIntensity: 0.22,
+      rimStrength: 0.55,
+      rimColor: 0xffc65a,
+      gloss: 0.62,
     });
     const coreMat = createMkToonMaterial({
-      color: 0xff3b5c,
-      emissive: 0xff2644,
-      emissiveIntensity: 1.6,
-      rimStrength: 0.7,
-      rimColor: 0xffe45e,
+      color: 0xffb04a,
+      emissive: 0xff6a1f,
+      emissiveIntensity: 1.5,
+      rimStrength: 0.6,
+      rimColor: 0xffe8a0,
     });
-    const shieldMat = createMkToonMaterial({
-      color: 0xff2ec4,
-      emissive: 0xff2644,
-      emissiveIntensity: 1.1,
-      transparent: true,
-      opacity: 0.28,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const outlineMat = createOutlineMaterial(0.09, 0x08060e);
+    const shieldMat = createEnergyBarrierMaterial(0xff4a1a, 0xffc23d, 1.0);
+    const outlineMat = createOutlineMaterial(0.08, 0x08060e);
     toonMaterials.push(armorMat, coreMat, shieldMat);
     extraMaterials.push(outlineMat);
 
-    const add = (p: THREE.Object3D, parts: readonly ColoredPartSpec[]) =>
-      attachOutlinedParts(p, parts, armorMat, outlineMat, outlines, geometriesToDispose);
+    const add = (p: THREE.Object3D, parts: readonly ColoredPartSpec[]): THREE.Mesh => {
+      const mesh = attachOutlinedParts(p, parts, armorMat, outlineMat, outlines, geometriesToDispose);
+      this.boostGlowColors(mesh.geometry, glowKeys);
+      return mesh;
+    };
 
-    // Towering Obsidian-Gold Citadel Plate Torso, Cathedral Pauldrons & Horned Sovereign Helm
-    add(root, [
-      // Armored pillar legs & armored tassets
-      box(0.88, 1.9, 0.92, 0x1c1429, [-0.82, 0.95, 0]),
-      box(0.88, 1.9, 0.92, 0x1c1429, [0.82, 0.95, 0]),
-      box(0.96, 0.35, 1.05, 0xffc83b, [-0.82, 0.25, 0.08]),
-      box(0.96, 0.35, 1.05, 0xffc83b, [0.82, 0.25, 0.08]),
-      // Imperial crimson-gold waist tabard
-      box(2.15, 0.75, 1.45, 0x261a38, [0, 2.05, 0]),
-      box(0.86, 1.55, 0.18, 0xb81d38, [0, 1.32, 0.78]),
-      box(0.92, 0.2, 0.22, 0xffc83b, [0, 0.6, 0.78]),
-      // Massive Obsidian Chestplate with gold cathedral ribs
-      box(2.45, 2.25, 1.58, 0x20172e, [0, 3.42, 0]),
-      box(2.58, 0.24, 1.66, 0xffc83b, [0, 4.32, 0]),
-      box(2.52, 0.2, 1.62, 0xffc83b, [0, 2.48, 0]),
-      // Towering spiked cathedral pauldrons!
-      dodec(0.96, 0x2a1d40, [-1.72, 4.35, 0]),
-      cone(0.32, 1.25, 4, 0xffc83b, [-2.05, 5.25, 0], [0, 0, 0.42]),
-      dodec(0.96, 0x2a1d40, [1.72, 4.35, 0]),
-      cone(0.32, 1.25, 4, 0xffc83b, [2.05, 5.25, 0], [0, 0, -0.42]),
-      // Flowing Sovereign Cape
-      box(2.35, 3.45, 0.16, 0x8f152d, [0, 2.75, -0.98], [0.16, 0, 0]),
-      box(2.44, 0.26, 0.18, 0xffc83b, [0, 1.05, -1.26], [0.16, 0, 0]),
-      // Horned Obsidian Sovereign Helm
-      cyl(0.68, 0.76, 1.25, 8, 0x1b1326, [0, 5.25, 0.08]),
-      cyl(0.74, 0.74, 0.18, 8, 0xffc83b, [0, 5.75, 0.08]),
-      cone(0.24, 1.15, 5, 0xffc83b, [-0.66, 6.0, 0.14], [0.22, 0, 0.65]),
-      cone(0.24, 1.15, 5, 0xffc83b, [0.66, 6.0, 0.14], [0.22, 0, -0.65]),
-    ]);
+    const body: ColoredPartSpec[] = [];
+    // --- Armored legs: faceted thigh plates, gold knee cops, flared greaves & pointed sabatons ---
+    for (const sx of [-1, 1]) {
+      const x = sx * 0.78;
+      body.push(
+        cyl(0.42, 0.35, 1.05, 6, OBS2, [x, 1.58, 0]),
+        dodec(0.3, GOLD, [x, 1.06, 0.12], undefined, [1, 0.85, 1]),
+        cyl(0.33, 0.44, 1.0, 6, OBS, [x, 0.56, 0.02]),
+        box(0.34, 0.78, 0.1, OBS2, [x, 0.62, 0.4], [-0.1, 0, 0]),
+        box(0.62, 0.24, 0.92, OBS, [x, 0.12, 0.14]),
+        cone(0.2, 0.42, 4, GOLD, [x, 0.13, 0.78], [Math.PI * 0.5, Math.PI * 0.25, 0], [1, 1, 0.55]),
+      );
+    }
+    // --- Hips, belt, rune buckle & side tassets ---
+    body.push(
+      cyl(1.05, 0.92, 0.5, 8, OBS, [0, 2.22, 0], undefined, [1, 1, 0.74]),
+      cyl(1.1, 1.1, 0.16, 8, GOLD, [0, 2.46, 0], undefined, [1, 1, 0.78]),
+      box(0.36, 0.3, 0.12, GOLD_D, [0, 2.42, 0.84]),
+      octa(0.12, RUNE, [0, 2.42, 0.92], undefined, [1, 1, 0.5]),
+    );
+    for (const sx of [-1, 1]) {
+      body.push(
+        box(0.62, 0.78, 0.12, OBS2, [sx * 0.64, 1.86, 0.6], [-0.2, 0, sx * 0.14]),
+        box(0.64, 0.08, 0.14, GOLD, [sx * 0.66, 1.5, 0.68], [-0.2, 0, sx * 0.14]),
+      );
+    }
+    // --- Tattered crimson front tabard w/ gold hem & rune sigil ---
+    const tabard: Array<[number, number, number, number]> = [
+      [-0.26, 0.26, 1.55, CRIM],
+      [0.0, 0.26, 1.85, CRIM_D],
+      [0.26, 0.26, 1.4, CRIM],
+    ];
+    for (const [tx, tw, tl, tc] of tabard) {
+      const cy = 2.3 - tl * 0.5;
+      body.push(
+        box(tw, tl, 0.06, tc, [tx, cy, 0.76], [-0.05, 0, tx * 0.1]),
+        cone(tw * 0.55, 0.32, 3, tc, [tx, cy - tl * 0.5 - 0.12, 0.78], [Math.PI, 0, 0], [1, 1, 0.3]),
+      );
+    }
+    body.push(
+      box(0.9, 0.12, 0.1, GOLD, [0, 2.28, 0.78]),
+      octa(0.14, RUNE, [0, 1.9, 0.82], undefined, [1, 1.3, 0.4]),
+    );
+    // --- Keeled obsidian breastplate, gold ribs & collar ---
+    body.push(
+      cyl(1.35, 0.98, 1.95, 6, OBS, [0, 3.47, 0], undefined, [1, 1, 0.68]),
+      cyl(1.02, 1.0, 0.14, 6, GOLD, [0, 2.56, 0], undefined, [1, 1, 0.72]),
+      cyl(0.86, 1.05, 0.24, 8, GOLD, [0, 4.46, 0], undefined, [1, 1, 0.76]),
+      box(1.0, 0.18, 0.2, OBS2, [0, 2.86, 0.66]),
+      box(0.86, 0.16, 0.2, OBS2, [0, 3.06, 0.72]),
+    );
+    // Molten rune core in a gold frame + chevron rune channels on the chest facets
+    body.push(
+      torus(0.36, 0.08, 4, 8, GOLD, [0, 3.62, 0.9]),
+      octa(0.3, CORE, [0, 3.62, 0.94], undefined, [1, 1.3, 0.6]),
+    );
+    for (const sx of [-1, 1]) {
+      body.push(
+        box(0.07, 0.72, 0.05, RUNE, [sx * 0.48, 3.28, 0.64], [0, sx * 0.374, sx * -0.42]),
+        box(0.07, 0.5, 0.05, RUNE, [sx * 0.62, 3.95, 0.58], [0, sx * 0.374, sx * 0.5]),
+      );
+    }
+    // --- Broad layered cathedral pauldrons w/ gold rims, spikes & rune gems ---
+    for (const sx of [-1, 1]) {
+      body.push(
+        dodec(0.78, OBS2, [sx * 1.6, 4.42, 0], undefined, [1.15, 0.85, 1.0]),
+        box(1.32, 0.16, 1.24, OBS, [sx * 1.78, 4.0, 0], [0, 0, sx * -0.45]),
+        box(1.36, 0.06, 1.28, GOLD, [sx * 1.8, 3.92, 0], [0, 0, sx * -0.45]),
+        box(1.2, 0.14, 1.12, OBS, [sx * 1.98, 3.72, 0], [0, 0, sx * -0.62]),
+        cone(0.18, 0.95, 4, GOLD, [sx * 1.72, 5.08, -0.12], [-0.15, 0, sx * -0.35]),
+        cone(0.14, 0.7, 4, GOLD, [sx * 2.1, 4.75, 0.18], [0.1, 0, sx * -0.75]),
+        octa(0.13, RUNE, [sx * 1.6, 4.45, 0.8], undefined, [1, 1.2, 0.5]),
+      );
+    }
+    // --- Gorget, keeled helm, faceplate, molten visor slits, crest & swept horns ---
+    body.push(
+      cyl(0.5, 0.62, 0.45, 8, OBS, [0, 4.72, 0.05]),
+      box(0.72, 0.22, 0.3, GOLD_D, [0, 4.9, 0.42]),
+      cyl(0.52, 0.6, 1.05, 6, OBS, [0, 5.38, 0.05]),
+      box(0.64, 0.6, 0.18, OBS2, [0, 5.24, 0.54], [-0.05, 0, 0]),
+      box(0.84, 0.13, 0.22, GOLD, [0, 5.62, 0.52]),
+      box(0.24, 0.1, 0.07, EYE, [-0.15, 5.42, 0.64], [0, 0, -0.22]),
+      box(0.24, 0.1, 0.07, EYE, [0.15, 5.42, 0.64], [0, 0, 0.22]),
+      box(0.08, 0.5, 1.0, GOLD_D, [0, 6.02, -0.06]),
+      cone(0.17, 1.2, 5, GOLD, [-0.55, 6.0, -0.18], [-0.6, 0, 0.55]),
+      cone(0.17, 1.2, 5, GOLD, [0.55, 6.0, -0.18], [-0.6, 0, -0.55]),
+    );
+    // --- Tattered sovereign cape (jagged strips) on a gold mantle bar ---
+    body.push(box(2.0, 0.16, 0.22, GOLD, [0, 4.32, -0.74]));
+    const capeStrips: Array<[number, number, number]> = [
+      [-0.8, 3.45, CRIM_D],
+      [-0.4, 3.9, CRIM],
+      [0.0, 3.6, CRIM_D],
+      [0.4, 3.95, CRIM],
+      [0.8, 3.3, CRIM_D],
+    ];
+    for (let i = 0; i < capeStrips.length; i++) {
+      const [cx, cl, cc] = capeStrips[i]!;
+      const tilt = 0.12;
+      const cy = 4.25 - cl * 0.5;
+      const cz = -0.8 - cl * 0.5 * Math.sin(tilt);
+      const by = 4.25 - cl;
+      const bz = -0.8 - cl * Math.sin(tilt);
+      body.push(
+        box(0.42, cl, 0.07, cc, [cx, cy, cz], [tilt, 0, (i % 2 === 0 ? 1 : -1) * 0.03]),
+        cone(0.21, 0.42, 3, cc, [cx + (i % 2 === 0 ? 0.06 : -0.06), by - 0.18, bz], [Math.PI + tilt, 0, 0], [1, 1, 0.3]),
+      );
+    }
+    add(root, body);
 
-    // Glowing Crimson Chest Furnace Core & Visor Eyes
-    const coreGeo = new THREE.OctahedronGeometry(0.58, 0);
-    const eyeGeo = new THREE.BoxGeometry(0.92, 0.2, 0.18);
-    geometriesToDispose.push(coreGeo, eyeGeo);
-    const chestCore = new THREE.Mesh(coreGeo, coreMat);
-    chestCore.position.set(0, 3.48, 0.88);
-    const visorEye = new THREE.Mesh(eyeGeo, coreMat);
-    visorEye.position.set(0, 5.26, 0.78);
-    root.add(chestCore, visorEye);
-
-    // Floating Rotating Gilded Sovereign Halo Ring behind the head!
-    crownGroup.position.set(0, 5.85, -0.32);
+    // --- Floating segmented crown: 8 gold blade-prongs + band segments w/ gaps + rune gems ---
+    crownGroup.position.set(0, 7.25, 0);
     root.add(crownGroup);
-    add(crownGroup, [
-      torus(1.45, 0.14, 6, 16, 0xffc83b, [0, 0, 0]),
-      octa(0.32, 0xff2644, [0, 1.45, 0]),
-      octa(0.28, 0xff2644, [-1.45, 0, 0]),
-      octa(0.28, 0xff2644, [1.45, 0, 0]),
-      octa(0.28, 0xff2644, [0, -1.45, 0]),
+    const crownParts: ColoredPartSpec[] = [];
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const sa = Math.sin(a);
+      const ca = Math.cos(a);
+      const h = k % 2 === 0 ? 0.85 : 0.55;
+      crownParts.push(
+        cone(0.13, h, 4, GOLD, [sa * 0.66, h * 0.5, ca * 0.66], [ca * 0.2, a, -sa * 0.2], [1, 1, 0.45]),
+        box(0.34, 0.12, 0.09, GOLD_D, [Math.sin(a + Math.PI / 8) * 0.66, -0.02, Math.cos(a + Math.PI / 8) * 0.66], [0, a + Math.PI / 8, 0]),
+      );
+      if (k % 2 === 0) crownParts.push(octa(0.08, RUNE, [sa * 0.72, 0.05, ca * 0.72]));
+    }
+    add(crownGroup, crownParts);
+    // Unoutlined molten halo ring + orbiting rune shards (pure glow, keeps the crown silhouette crisp)
+    const haloGeo = mergeColoredParts([
+      torus(0.86, 0.04, 3, 28, 0xffffff, [0, -0.12, 0], [Math.PI * 0.5, 0, 0]),
+      octa(0.09, 0xffffff, [0, 0.32, 0], undefined, [1, 2.2, 1]),
+      octa(0.07, 0xffffff, [1.02, -0.1, 0], undefined, [1, 2.0, 1]),
+      octa(0.07, 0xffffff, [-1.02, -0.1, 0], undefined, [1, 2.0, 1]),
     ]);
+    geometriesToDispose.push(haloGeo);
+    crownGroup.add(new THREE.Mesh(haloGeo, coreMat));
 
-    leftArm.position.set(-1.95, 4.05, 0.15);
-    rightArm.position.set(1.95, 4.05, 0.15);
+    // --- Arms: faceted pauldron-hung plate arms, gold cuffs, rune-lit gauntlets ---
+    leftArm.position.set(-1.75, 4.2, 0.05);
+    rightArm.position.set(1.75, 4.2, 0.05);
     root.add(leftArm, rightArm);
+    const armParts = (sx: number): ColoredPartSpec[] => [
+      cyl(0.3, 0.26, 1.0, 6, OBS2, [sx * 0.15, -0.55, 0]),
+      dodec(0.27, GOLD, [sx * 0.17, -1.1, 0.05]),
+      cyl(0.32, 0.38, 0.95, 6, OBS, [sx * 0.18, -1.62, 0.1]),
+      cyl(0.41, 0.41, 0.12, 6, GOLD, [sx * 0.18, -1.3, 0.1]),
+      box(0.06, 0.55, 0.05, RUNE, [sx * 0.18, -1.62, 0.47]),
+      box(0.46, 0.42, 0.46, OBS2, [sx * 0.18, -2.27, 0.14]),
+      box(0.5, 0.12, 0.18, GOLD, [sx * 0.18, -2.2, 0.38]),
+    ];
+    // Left: floating molten siphon orb in a gold ring
     add(leftArm, [
-      box(0.68, 1.95, 0.68, 0x261b38, [-0.15, -0.95, 0.15]),
-      dodec(0.55, 0xffc83b, [-0.2, -2.05, 0.28]),
-      // Pylon Siphon Orb held in left gauntlet
-      torus(0.54, 0.08, 5, 10, 0xffc83b, [-0.2, -2.25, 0.85]),
-      octa(0.36, 0xff2ec4, [-0.2, -2.25, 0.85]),
+      ...armParts(-1),
+      octa(0.24, CORE, [-0.18, -2.32, 0.78], undefined, [1, 1.3, 1]),
+      torus(0.34, 0.04, 3, 12, GOLD, [-0.18, -2.32, 0.78], [0.3, 0, 0]),
     ]);
+    // Right: colossal obsidian greatsword w/ molten rune fuller, gold guard & pommel
+    const sdx = 0;
+    const sdy = Math.cos(0.55);
+    const sdz = Math.sin(0.55);
+    const hx = 0.18;
+    const hy = -2.25;
+    const hz = 0.32;
+    const at = (t: number): V3 => [hx + sdx * t, hy + sdy * t, hz + sdz * t];
     add(rightArm, [
-      box(0.68, 1.95, 0.68, 0x261b38, [0.15, -0.95, 0.15]),
-      dodec(0.55, 0xffc83b, [0.2, -2.05, 0.28]),
-      // Colossal Citadel Obsidian-Gold Greatsword!
-      box(1.25, 0.28, 0.34, 0xffc83b, [0.25, -1.7, 0.95], [0.55, 0, 0]),
-      box(0.54, 4.4, 0.18, 0x1a1226, [0.25, 0.35, 2.2], [0.55, 0, 0]),
-      box(0.2, 4.1, 0.24, 0xff3b5c, [0.25, 0.35, 2.2], [0.55, 0, 0]),
-      cone(0.38, 0.95, 4, 0xffc83b, [0.25, 2.55, 3.55], [0.55, Math.PI * 0.25, 0]),
+      ...armParts(1),
+      cyl(0.07, 0.07, 0.75, 5, GRIP, at(0), [0.55, 0, 0]),
+      octa(0.13, GOLD, at(-0.44)),
+      box(1.0, 0.16, 0.24, GOLD, at(0.42), [0.55, 0, 0]),
+      octa(0.1, RUNE, at(0.42), [0.55, 0, 0], [1, 1, 2.2]),
+      box(0.5, 4.0, 0.12, OBS, at(2.5), [0.55, 0, 0]),
+      box(0.13, 3.6, 0.16, RUNE, at(2.45), [0.55, 0, 0]),
+      cone(0.36, 0.75, 4, OBS, at(4.86), [0.55, Math.PI * 0.25, 0], [1, 1, 0.32]),
     ]);
 
-    // Toggleable Invulnerable Pylon Energy Shield Dome!
-    const shieldGeo = new THREE.IcosahedronGeometry(3.85, 1);
+    // --- Toggleable invulnerable pylon Energy Barrier (Fresnel hex-rune shader carries the look) ---
+    const shieldGeo = new THREE.IcosahedronGeometry(4.6, 4);
     geometriesToDispose.push(shieldGeo);
     const shieldDome = new THREE.Mesh(shieldGeo, shieldMat);
-    shieldDome.position.set(0, 3.2, 0);
+    shieldDome.position.set(0, 3.9, 0);
     shieldDome.visible = false;
+    shieldDome.renderOrder = 3;
     root.add(shieldDome);
 
     return {
@@ -2676,55 +1335,15 @@ export class ProceduralLowPolyPack implements IAssetPack {
     let pair: LowPolyGeometryPair;
     switch (key) {
       case 'Goblin':
-        // Tall lean hunched vivid-green Goblin humanoid with long pointy ears & ragged brown loincloth!
-        pair = makePair([
-          // Long lean green goblin legs & feet
-          cyl(0.10, 0.08, 0.68, 6, 0x2fa339, [-0.15, 0.34, 0]),
-          cyl(0.10, 0.08, 0.68, 6, 0x2fa339, [0.15, 0.34, 0]),
-          box(0.16, 0.09, 0.26, 0x26852e, [-0.15, 0.05, 0.05]),
-          box(0.16, 0.09, 0.26, 0x26852e, [0.15, 0.05, 0.05]),
-          // Ragged brown leather loincloth
-          cyl(0.26, 0.30, 0.30, 6, 0x52341c, [0, 0.76, 0]),
-          // Hunched lean bright-green torso
-          cyl(0.24, 0.28, 0.74, 6, 0x35b83f, [0, 1.18, 0.06], [0.22, 0, 0]),
-          // Lanky reaching goblin arms
-          cyl(0.075, 0.065, 0.62, 5, 0x35b83f, [-0.34, 1.18, 0.14], [-0.48, 0, 0.18]),
-          cyl(0.075, 0.065, 0.62, 5, 0x35b83f, [0.34, 1.18, 0.14], [-0.48, 0, -0.18]),
-          // Sculpted goblin head with wide protruding pointed ears & sharp nose!
-          dodec(0.26, 0x42c94c, [0, 1.66, 0.14]),
-          cone(0.08, 0.22, 4, 0x4ed658, [0, 1.62, 0.40], [Math.PI * 0.5, 0, 0]),
-          cone(0.09, 0.44, 4, 0x35b83f, [-0.38, 1.72, 0.10], [0, 0, 1.28]),
-          cone(0.09, 0.44, 4, 0x35b83f, [0.38, 1.72, 0.10], [0, 0, -1.28]),
-          box(0.09, 0.07, 0.06, 0xffe44d, [-0.10, 1.70, 0.36]),
-          box(0.09, 0.07, 0.06, 0xffe44d, [0.10, 1.70, 0.36]),
-        ], 'character_palette', 0.038);
+        // Hunched big-headed sage goblin: huge ears, tattered loincloth, crude dagger (Sprint 3A sculpt)
+        pair = makePair(goblinParts(), 'character_palette', 0.04);
         break;
 
       case 'GoblinStrong':
-      case 'GoblinTank': {
-        const isTank = key === 'GoblinTank';
-        const parts: ColoredPartSpec[] = [
-          cyl(0.46, 0.42, 0.96, 6, 0x2c8a43, [0, 1.0, 0]),
-          box(0.92, 0.46, 0.56, isTank ? 0x364152 : 0x4d596b, [0, 1.18, 0]),
-          dodec(0.28, 0x627085, [-0.56, 1.38, 0]),
-          dodec(0.28, 0x627085, [0.56, 1.38, 0]),
-          box(0.24, 0.54, 0.26, 0x247337, [-0.22, 0.28, 0]),
-          box(0.24, 0.54, 0.26, 0x247337, [0.22, 0.28, 0]),
-          dodec(0.36, 0x39a350, [0, 1.66, 0.1]),
-          cyl(0.38, 0.4, 0.28, 7, 0x4d596b, [0, 1.84, 0.08]),
-          cone(0.1, 0.45, 5, 0xf2ebd9, [-0.36, 2.02, 0.12], [0.2, 0, 0.55]),
-          cone(0.1, 0.45, 5, 0xf2ebd9, [0.36, 2.02, 0.12], [0.2, 0, -0.55]),
-          box(0.12, 0.08, 0.06, 0xff4d4d, [-0.14, 1.68, 0.42]),
-          box(0.12, 0.08, 0.06, 0xff4d4d, [0.14, 1.68, 0.42]),
-          cyl(0.06, 0.06, 1.35, 6, 0x6e4326, [0.64, 1.25, 0.42], [0.5, 0, -0.2]),
-          box(0.42, 0.36, 0.12, 0xc2d0e0, [0.74, 1.72, 0.72], [0.5, 0, -0.2]),
-        ];
-        if (isTank) {
-          parts.push(box(0.86, 1.15, 0.16, 0x4b5563, [-0.62, 1.05, 0.48], [0, 0.35, 0]), box(0.24, 0.24, 0.2, 0xffc83b, [-0.66, 1.05, 0.56]));
-        }
-        pair = makePair(parts, 'metal_armor', 0.058, { gloss: 0.35 });
+      case 'GoblinTank':
+        // Barrel-chested brute: iron pauldrons, horned helm, tusks, cleaver (+ round shield for Tank)
+        pair = makePair(goblinBruteParts(key === 'GoblinTank'), 'metal_armor', 0.05, { gloss: 0.3 });
         break;
-      }
 
       case 'Skeleton':
       case 'GoldenSkeleton':
@@ -2732,345 +1351,115 @@ export class ProceduralLowPolyPack implements IAssetPack {
       case 'ArmoredSkeleton':
       case 'SkeletonDusty': {
         const boneCol =
-          key === 'GoldenSkeleton' ? 0xffd23f : key === 'XpSkeleton' ? 0x6ef7ff : key === 'SkeletonDusty' ? 0xd9c298 : 0xf2ebd9;
+          key === 'GoldenSkeleton' ? 0xe8b84a : key === 'XpSkeleton' ? 0x9fe8f0 : key === 'SkeletonDusty' ? 0xcdb48a : 0xe9e1cc;
+        const boneDk =
+          key === 'GoldenSkeleton' ? 0xb8862a : key === 'XpSkeleton' ? 0x5fb8c8 : key === 'SkeletonDusty' ? 0x9c8460 : 0xbfb49a;
         const sashCol =
-          key === 'GoldenSkeleton' ? 0xd97706 : key === 'XpSkeleton' ? 0x2563eb : key === 'SkeletonDusty' ? 0x9c5a2d : 0x5c377d;
-        const parts: ColoredPartSpec[] = [
-          cyl(0.07, 0.08, 0.72, 6, boneCol, [0, 1.0, 0]),
-          box(0.5, 0.09, 0.3, boneCol, [0, 1.24, 0]),
-          box(0.44, 0.08, 0.26, boneCol, [0, 1.08, 0]),
-          box(0.36, 0.08, 0.22, boneCol, [0, 0.92, 0]),
-          box(0.42, 0.28, 0.3, sashCol, [0, 0.66, 0]),
-          cyl(0.065, 0.06, 0.56, 5, boneCol, [-0.16, 0.28, 0]),
-          cyl(0.065, 0.06, 0.56, 5, boneCol, [0.16, 0.28, 0]),
-          dodec(0.32, boneCol, [0, 1.62, 0.04]),
-          box(0.26, 0.14, 0.2, boneCol, [0, 1.4, 0.14]),
-          box(0.11, 0.11, 0.08, 0x141724, [-0.11, 1.62, 0.31]),
-          box(0.11, 0.11, 0.08, 0x141724, [0.11, 1.62, 0.31]),
-          cyl(0.055, 0.055, 0.48, 5, boneCol, [0.38, 1.06, 0.16], [-0.7, 0, -0.2]),
-          box(0.14, 0.92, 0.08, 0xb8c5d6, [0.46, 1.44, 0.5], [0.55, 0, 0]),
-        ];
-        if (key === 'ArmoredSkeleton') {
-          parts.push(
-            box(0.62, 0.52, 0.38, 0x5c6b7a, [0, 1.1, 0]),
-            cyl(0.36, 0.38, 0.26, 7, 0x64748b, [0, 1.78, 0.04]),
-          );
-        }
-        pair = makePair(parts, 'bone_ivory', 0.048, {
-          emissiveHex: key === 'GoldenSkeleton' ? 0xb45309 : key === 'XpSkeleton' ? 0x0ea5e9 : 0x000000,
-          emissiveIntensity: key === 'GoldenSkeleton' || key === 'XpSkeleton' ? 0.35 : 0,
-        });
+          key === 'GoldenSkeleton' ? 0x8a3b12 : key === 'XpSkeleton' ? 0x1e4fb8 : key === 'SkeletonDusty' ? 0x8a5a33 : 0x5c377d;
+        const eyeCol = key === 'XpSkeleton' ? 0x7af5ff : key === 'GoldenSkeleton' ? 0xfff0a0 : 0xffa23a;
+        pair = makePair(
+          skeletonParts({ bone: boneCol, boneDk, sash: sashCol, eye: eyeCol, armored: key === 'ArmoredSkeleton' }),
+          'bone_ivory',
+          0.045,
+          {
+            emissiveHex: key === 'GoldenSkeleton' ? 0xb45309 : key === 'XpSkeleton' ? 0x0ea5e9 : 0x000000,
+            emissiveIntensity: key === 'GoldenSkeleton' || key === 'XpSkeleton' ? 0.22 : 0,
+            gloss: key === 'ArmoredSkeleton' ? 0.3 : undefined,
+          },
+        );
         break;
       }
 
       case 'Slime':
-        pair = makePair([
-          dodec(0.68, 0x3ce8c6, [0, 0.52, 0], undefined, [1.18, 0.85, 1.15]),
-          dodec(0.28, 0x2ad1b0, [-0.52, 0.2, 0.3]),
-          dodec(0.26, 0x2ad1b0, [0.52, 0.18, -0.22]),
-          dodec(0.24, 0x2ad1b0, [0.1, 0.18, -0.58]),
-          box(0.14, 0.16, 0.1, 0x121824, [-0.22, 0.58, 0.68]),
-          box(0.14, 0.16, 0.1, 0x121824, [0.22, 0.58, 0.68]),
-          box(0.06, 0.06, 0.11, 0xffffff, [-0.19, 0.62, 0.69]),
-          box(0.06, 0.06, 0.11, 0xffffff, [0.25, 0.62, 0.69]),
-          cyl(0.24, 0.18, 0.2, 6, 0xffd23f, [0, 1.12, 0]),
-          octa(0.07, 0xff3b5c, [0, 1.16, 0.2]),
-        ], 'slime_gel', 0.052, { gloss: 0.72 });
+        // Glossy gumdrop with big eyes, blush, drips and a swallowed crown
+        pair = makePair(slimeParts(), 'slime_gel', 0.045, { gloss: 0.72 });
         break;
 
       case 'Ghoul':
-      case 'Zombie': {
-        const isZ = key === 'Zombie';
-        const skin = isZ ? 0x6ba854 : 0x7a9c86;
-        const coat = isZ ? 0x3f475c : 0x2e3342;
-        pair = makePair([
-          cyl(0.3, 0.36, 0.78, 6, coat, [0, 0.88, 0.06], [0.25, 0, 0]),
-          cyl(0.11, 0.1, 0.5, 5, 0x2d3445, [-0.16, 0.26, 0]),
-          cyl(0.11, 0.1, 0.5, 5, 0x2d3445, [0.16, 0.26, 0]),
-          dodec(0.34, skin, [0, 1.44, 0.18]),
-          box(0.11, 0.08, 0.06, isZ ? 0xff4d5e : 0xb8ff3b, [-0.12, 1.48, 0.48]),
-          box(0.11, 0.08, 0.06, isZ ? 0xff4d5e : 0xb8ff3b, [0.12, 1.48, 0.48]),
-          // Outstretched shambling arms!
-          cyl(0.09, 0.08, 0.68, 5, skin, [-0.36, 1.18, 0.42], [1.28, 0, 0]),
-          cyl(0.09, 0.08, 0.68, 5, skin, [0.36, 1.18, 0.42], [1.28, 0, 0]),
-        ], 'character_palette', 0.05);
+      case 'Zombie':
+        // Zombie: torn shirt, reaching arm, lolling head. Ghoul: crouched, gaunt, long claws, bat ears.
+        pair = makePair(undeadParts(key === 'Zombie'), 'character_palette', 0.045);
         break;
-      }
 
       case 'BoomerSpider':
-        // 6-legged explosive spider with glowing volatile amber-crimson abdomen!
-        pair = makePair([
-          dodec(0.42, 0x262030, [0, 0.58, 0.38]),
-          ico(0.66, 0xff4d2e, [0, 0.84, -0.44], undefined, [1.05, 0.92, 1.2]),
-          octa(0.24, 0xffe45e, [0, 1.18, -0.48]),
-          box(0.12, 0.1, 0.08, 0xffe45e, [-0.16, 0.66, 0.74]),
-          box(0.12, 0.1, 0.08, 0xffe45e, [0.16, 0.66, 0.74]),
-          // 6 jointed spider legs
-          cyl(0.07, 0.05, 0.95, 5, 0x1e1926, [-0.62, 0.42, 0.35], [0.2, 0, 0.85]),
-          cyl(0.07, 0.05, 0.95, 5, 0x1e1926, [0.62, 0.42, 0.35], [0.2, 0, -0.85]),
-          cyl(0.07, 0.05, 0.98, 5, 0x1e1926, [-0.72, 0.42, -0.05], [0, 0, 0.9]),
-          cyl(0.07, 0.05, 0.98, 5, 0x1e1926, [0.72, 0.42, -0.05], [0, 0, -0.9]),
-          cyl(0.07, 0.05, 0.95, 5, 0x1e1926, [-0.64, 0.42, -0.48], [-0.25, 0, 0.85]),
-          cyl(0.07, 0.05, 0.95, 5, 0x1e1926, [0.64, 0.42, -0.48], [-0.25, 0, -0.85]),
-        ], 'character_palette', 0.052, { emissiveHex: 0xcc2818, emissiveIntensity: 0.3 });
+        // Bomb-spider with glowing striped abdomen + lit fuse and jointed legs
+        pair = makePair(boomerSpiderParts(), 'character_palette', 0.045, { emissiveHex: 0xcc2818, emissiveIntensity: 0.14 });
         break;
 
       case 'Bee':
-        pair = makePair([
-          dodec(0.45, 0xffd23f, [0, 1.0, 0.1], undefined, [0.9, 0.88, 1.35]),
-          cyl(0.44, 0.44, 0.18, 7, 0x1a1c26, [0, 1.0, 0.2], [Math.PI * 0.5, 0, 0]),
-          cyl(0.42, 0.42, 0.18, 7, 0x1a1c26, [0, 1.0, -0.18], [Math.PI * 0.5, 0, 0]),
-          cone(0.14, 0.42, 5, 0x1a1c26, [0, 0.96, -0.78], [-Math.PI * 0.5, 0, 0]),
-          box(0.58, 0.06, 0.34, 0xe0f7ff, [-0.46, 1.38, 0.04], [0, 0.15, 0.42]),
-          box(0.58, 0.06, 0.34, 0xe0f7ff, [0.46, 1.38, 0.04], [0, -0.15, -0.42]),
-          box(0.12, 0.12, 0.08, 0x12151f, [-0.16, 1.08, 0.64]),
-          box(0.12, 0.12, 0.08, 0x12151f, [0.16, 1.08, 0.64]),
-        ], 'character_palette', 0.046);
+        pair = makePair(beeParts(), 'character_palette', 0.042);
         break;
 
       case 'Frog':
-        pair = makePair([
-          dodec(0.54, 0x62d952, [0, 0.46, 0], undefined, [1.15, 0.82, 1.1]),
-          dodec(0.22, 0xfff5c2, [-0.26, 0.84, 0.24]),
-          dodec(0.22, 0xfff5c2, [0.26, 0.84, 0.24]),
-          box(0.1, 0.1, 0.08, 0x121622, [-0.26, 0.86, 0.42]),
-          box(0.1, 0.1, 0.08, 0x121622, [0.26, 0.86, 0.42]),
-          box(0.26, 0.14, 0.42, 0x4cb83e, [-0.48, 0.14, -0.14]),
-          box(0.26, 0.14, 0.42, 0x4cb83e, [0.48, 0.14, -0.14]),
-        ], 'character_palette', 0.048);
+        pair = makePair(frogParts(), 'character_palette', 0.045);
         break;
 
       case 'Mummy':
       case 'MummyTank': {
-        // Tall full-height dusty-grey linen-wrapped Desert Mummy warrior!
+        // Hunched layered-bandage mummy, one glowing eye (Tank: bulkier, gold death mask + usekh collar)
         const isTank = key === 'MummyTank';
-        const sx = isTank ? 1.32 : 1.0;
-        const wrapCol = 0xc9c4b8;
-        const wrapDark = 0x999488;
-        const parts: ColoredPartSpec[] = [
-          // Tall bandaged humanoid legs
-          cyl(0.13 * sx, 0.11 * sx, 0.78, 6, wrapDark, [-0.17 * sx, 0.39, 0]),
-          cyl(0.13 * sx, 0.11 * sx, 0.78, 6, wrapDark, [0.17 * sx, 0.39, 0]),
-          box(0.20 * sx, 0.10, 0.28, wrapDark, [-0.17 * sx, 0.05, 0.05]),
-          box(0.20 * sx, 0.10, 0.28, wrapDark, [0.17 * sx, 0.05, 0.05]),
-          // Athletic wrapped mummy torso & shoulders
-          lathePart(
-            [
-              [0.30 * sx, 0.76],
-              [0.26 * sx, 0.96],
-              [0.36 * sx, 1.36],
-              [0.40 * sx, 1.54],
-              [0.22 * sx, 1.64],
-            ],
-            7,
-            wrapCol,
-          ),
-          // Wrapped mummy head with dark recessed eye slit!
-          dodec(0.27, wrapCol, [0, 1.84, 0.04]),
-          box(0.28, 0.10, 0.09, 0x1a1816, [0, 1.85, 0.26]),
-          box(0.08, 0.06, 0.08, 0xffc83b, [-0.09, 1.85, 0.29]),
-          box(0.08, 0.06, 0.08, 0xffc83b, [0.09, 1.85, 0.29]),
-          // Hanging heavy bandaged mummy arms
-          cyl(0.10 * sx, 0.09 * sx, 0.74, 6, wrapCol, [-0.42 * sx, 1.24, 0.12], [-0.36, 0, 0.14]),
-          cyl(0.10 * sx, 0.09 * sx, 0.74, 6, wrapCol, [0.42 * sx, 1.24, 0.12], [-0.36, 0, -0.14]),
-        ];
-        if (isTank) {
-          parts.push(box(1.06, 0.72, 0.62, 0xc79a36, [0, 1.22, 0]), box(0.36, 0.36, 0.14, 0x38f2ff, [0, 1.26, 0.34]));
-        }
-        pair = makePair(parts, 'mummy_wraps', isTank ? 0.054 : 0.040);
+        pair = makePair(mummyParts(isTank), 'mummy_wraps', isTank ? 0.05 : 0.04);
         break;
       }
 
       case 'Scorpion':
       case 'MinibossScorpion': {
+        // Low wide segmented scorpion with arched tail + venom stinger, open pincers, 8 jointed legs
         const isMb = key === 'MinibossScorpion';
-        const shell = isMb ? 0x7a1e2e : 0xa64b2a;
-        const accent = isMb ? 0xffc83b : 0xd97a38;
-        const venom = 0x76ff3b;
-        const parts: ColoredPartSpec[] = [
-          // Segmented armored arachnid thorax
-          dodec(0.76, shell, [0, 0.56, 0], undefined, [1.18, 0.62, 1.48]),
-          box(1.1, 0.24, 0.92, accent, [0, 0.78, -0.05]),
-          // Twin snapping scorpion pincers extending forward!
-          box(0.28, 0.22, 0.78, shell, [-0.72, 0.56, 0.88], [0, -0.35, 0]),
-          cone(0.22, 0.48, 5, accent, [-0.88, 0.58, 1.38], [Math.PI * 0.5, 0.25, 0]),
-          box(0.28, 0.22, 0.78, shell, [0.72, 0.56, 0.88], [0, 0.35, 0]),
-          cone(0.22, 0.48, 5, accent, [0.88, 0.58, 1.38], [Math.PI * 0.5, -0.25, 0]),
-          // Towering curved segmented overhead tail + glowing venom stinger!
-          box(0.34, 0.56, 0.34, shell, [0, 1.02, -0.88], [-0.45, 0, 0]),
-          box(0.28, 0.64, 0.28, accent, [0, 1.56, -0.96], [0.22, 0, 0]),
-          box(0.24, 0.58, 0.24, shell, [0, 2.02, -0.52], [1.1, 0, 0]),
-          cone(0.18, 0.62, 5, venom, [0, 2.02, 0.08], [Math.PI * 0.62, 0, 0]),
-          // Eyes
-          box(0.12, 0.1, 0.08, venom, [-0.22, 0.74, 0.94]),
-          box(0.12, 0.1, 0.08, venom, [0.22, 0.74, 0.94]),
-          // 6 jointed legs
-          cyl(0.08, 0.06, 0.85, 5, 0x3b1f18, [-0.92, 0.32, 0.38], [0, 0, 0.9]),
-          cyl(0.08, 0.06, 0.85, 5, 0x3b1f18, [0.92, 0.32, 0.38], [0, 0, -0.9]),
-          cyl(0.08, 0.06, 0.85, 5, 0x3b1f18, [-0.98, 0.32, -0.05], [0, 0, 0.95]),
-          cyl(0.08, 0.06, 0.85, 5, 0x3b1f18, [0.98, 0.32, -0.05], [0, 0, -0.95]),
-          cyl(0.08, 0.06, 0.85, 5, 0x3b1f18, [-0.9, 0.32, -0.48], [0, 0, 0.9]),
-          cyl(0.08, 0.06, 0.85, 5, 0x3b1f18, [0.9, 0.32, -0.48], [0, 0, -0.9]),
-        ];
-        if (isMb) {
-          parts.push(cyl(0.45, 0.35, 0.3, 6, 0xffd23f, [0, 1.05, 0.3]));
-        }
-        pair = makePair(parts, 'character_palette', isMb ? 0.072 : 0.054, {
+        pair = makePair(scorpionParts(isMb), 'character_palette', isMb ? 0.055 : 0.045, {
           emissiveHex: isMb ? 0x2b6e16 : 0x164a0a,
-          emissiveIntensity: 0.25,
+          emissiveIntensity: 0.1,
           gloss: 0.45,
         });
         break;
       }
 
       case 'CactusShooter':
-        pair = makePair([
-          cyl(0.4, 0.46, 1.9, 7, 0x4ca642, [0, 0.95, 0]),
-          cyl(0.2, 0.22, 0.78, 6, 0x45993b, [-0.56, 1.15, 0], [0, 0, 0.7]),
-          cyl(0.2, 0.22, 0.72, 6, 0x45993b, [0.56, 0.95, 0], [0, 0, -0.7]),
-          box(0.14, 0.14, 0.08, 0x141724, [-0.16, 1.32, 0.42]),
-          box(0.14, 0.14, 0.08, 0x141724, [0.16, 1.32, 0.42]),
-          octa(0.28, 0xff4d88, [0, 2.02, 0]), // cactus blossom cannon!
-        ], 'desert_cactus', 0.054);
+        // Ribbed saguaro creature with an angry face, raised arms and a blossom cannon
+        pair = makePair(cactusParts(), 'desert_cactus', 0.045);
         break;
 
       case 'Wisp':
-        pair = makePair([
-          octa(0.48, 0xffe45e, [0, 1.05, 0], undefined, [1.0, 1.35, 1.0]),
-          torus(0.68, 0.07, 5, 10, 0xff8b1f, [0, 1.05, 0], [0.6, 0.4, 0]),
-          octa(0.16, 0xffffff, [-0.56, 1.25, 0.3]),
-          octa(0.16, 0xffffff, [0.56, 0.85, -0.3]),
-        ], 'character_palette', 0.044, { emissiveHex: 0xff8b1f, emissiveIntensity: 0.75 });
+        pair = makePair(wispParts(), 'character_palette', 0.04, { emissiveHex: 0xff8b1f, emissiveIntensity: 0.6 });
         break;
 
       case 'Tumblebone':
-        pair = makePair([
-          ico(0.62, 0xd6c39c, [0, 0.65, 0]),
-          cone(0.14, 0.42, 4, 0xfaf5e6, [0.55, 0.8, 0.2], [0, 0, -1.2]),
-          cone(0.14, 0.42, 4, 0xfaf5e6, [-0.55, 0.75, -0.2], [0, 0, 1.2]),
-          cone(0.14, 0.42, 4, 0xfaf5e6, [0, 1.18, 0.2]),
-          box(0.14, 0.14, 0.08, 0x141724, [-0.14, 0.72, 0.56]),
-          box(0.14, 0.14, 0.08, 0x141724, [0.14, 0.72, 0.56]),
-        ], 'bone_ivory', 0.048);
+        pair = makePair(tumbleboneParts(), 'bone_ivory', 0.045);
         break;
 
       case 'Head':
-        // Floating cackling graveyard skull-head!
-        pair = makePair([
-          dodec(0.56, 0xe8e2d5, [0, 1.05, 0]),
-          box(0.48, 0.26, 0.36, 0xdcd4c4, [0, 0.62, 0.18]),
-          box(0.18, 0.18, 0.12, 0x100c1a, [-0.19, 1.08, 0.48]),
-          box(0.18, 0.18, 0.12, 0x100c1a, [0.19, 1.08, 0.48]),
-          box(0.08, 0.08, 0.14, 0xc05eff, [-0.19, 1.08, 0.5]),
-          box(0.08, 0.08, 0.14, 0xc05eff, [0.19, 1.08, 0.5]),
-        ], 'bone_ivory', 0.052, { emissiveHex: 0x6b21a8, emissiveIntensity: 0.22 });
+        // Floating cracked skull with toothy jaw, purple glow sockets and ghost-flame trail
+        pair = makePair(floatingSkullParts(), 'bone_ivory', 0.045, { emissiveHex: 0x6b21a8, emissiveIntensity: 0.16 });
         break;
 
       case 'MinibossGolem':
       case 'MinibossGolemSand': {
-        // SCULPTED ANCIENT MONOLITH TITAN (replaces 6 floating gray blocks!)
+        // Moss/lichen-covered boulder titan: massive asymmetric shoulders & fists, sunken head,
+        // glowing rune cracks + back crystals (Sprint 3A sculpt; replaces the flat craggy slabs)
         const isSand = key === 'MinibossGolemSand';
-        const rockA = isSand ? 0xd99e4e : 0x647585;
-        const rockB = isSand ? 0xb37032 : 0x4f6070;
-        const rockC = isSand ? 0x874e24 : 0x3b4957;
-        const capCol = isSand ? 0xf5c542 : 0x4aa844;
-        const coreCol = isSand ? 0xffae19 : 0x52f7ff;
-        const parts: ColoredPartSpec[] = [
-          // Chiseled monolithic torso carapace housing a blazing recessed energy furnace!
-          { geo: createCraggySpireGeometry(1.18, 1.95, isSand ? 21 : 7, 0.72), color: rockA, pos: [0, 1.12, 0] },
-          // Carved obsidian-stone chest ribs framing the glowing core
-          box(1.52, 0.24, 0.42, rockB, [0, 2.52, 0.68], [0.12, 0, 0]),
-          box(1.24, 0.22, 0.38, rockB, [0, 1.56, 0.62], [-0.12, 0, 0]),
-          box(0.32, 1.05, 0.36, rockC, [-0.58, 2.04, 0.68]),
-          box(0.32, 1.05, 0.36, rockC, [0.58, 2.04, 0.68]),
-          // Blazing faceted runic crystal furnace inside the ribs!
-          octa(0.46, coreCol, [0, 2.04, 0.66], undefined, [0.95, 1.25, 0.78]),
-          torus(0.56, 0.075, 5, 8, coreCol, [0, 2.04, 0.74]),
-          // Towering asymmetric craggy cliff-boulder pauldrons with moss/gilded caps & stone spires!
-          { geo: createCraggySpireGeometry(0.86, 1.35, 13, 0.45), color: rockB, pos: [-1.42, 2.15, 0.04], rot: [0.06, 0.3, 0.32] },
-          { geo: createCraggySpireGeometry(0.92, 1.52, 31, 0.38), color: rockB, pos: [1.46, 2.18, -0.04], rot: [-0.05, -0.4, -0.34] },
-          { geo: createSculptedCanopyCluster(0.62, 0.52, 9), color: capCol, pos: [-1.52, 3.22, 0.05] },
-          { geo: createSculptedCanopyCluster(0.66, 0.50, 17), color: capCol, pos: [1.56, 3.36, -0.04] },
-          // Massive chiselled stone forearms & beveled slam-fists
-          { geo: createCraggySpireGeometry(0.52, 1.48, 41, 0.68), color: rockB, pos: [-1.52, 0.68, 0.36], rot: [0.22, 0, 0.08] },
-          { geo: createCraggySpireGeometry(0.52, 1.48, 53, 0.68), color: rockB, pos: [1.52, 0.68, 0.36], rot: [0.22, 0, -0.08] },
-          box(0.82, 0.72, 0.86, rockC, [-1.58, 0.56, 0.52], [0.1, 0.2, 0]),
-          box(0.82, 0.72, 0.86, rockC, [1.58, 0.56, 0.52], [0.1, -0.2, 0]),
-          // Banded glowing wrist runes
-          box(0.68, 0.14, 0.68, coreCol, [-1.54, 1.06, 0.44]),
-          box(0.68, 0.14, 0.68, coreCol, [1.54, 1.06, 0.44]),
-          // Pillar legs rooted solidly on the earth
-          { geo: createCraggySpireGeometry(0.54, 1.25, 61, 0.78), color: rockC, pos: [-0.58, 0.0, 0] },
-          { geo: createCraggySpireGeometry(0.54, 1.25, 67, 0.78), color: rockC, pos: [0.58, 0.0, 0] },
-          // Ancient carved monolithic sentinel head with recessed glowing visor & crown horns!
-          { geo: createCraggySpireGeometry(0.56, 1.08, 79, 0.66), color: rockA, pos: [0, 2.86, 0.16] },
-          box(0.74, 0.22, 0.28, rockC, [0, 3.44, 0.48]),
-          box(0.62, 0.14, 0.14, coreCol, [0, 3.28, 0.56]),
-          cone(0.18, 0.62, 5, coreCol, [-0.54, 3.68, 0.12], [0, 0, 0.38]),
-          cone(0.18, 0.62, 5, coreCol, [0.54, 3.68, 0.12], [0, 0, -0.38]),
-        ];
-        pair = makePair(parts, isSand ? 'desert_sandstone' : 'stone_golem', 0.068, {
+        pair = makePair(golemParts(isSand), isSand ? 'desert_sandstone' : 'stone_golem', 0.055, {
           emissiveHex: isSand ? 0xb55a14 : 0x1aa8cc,
-          emissiveIntensity: 0.36,
-          gloss: 0.28,
+          emissiveIntensity: 0.06,
+          gloss: 0.2,
         });
         break;
       }
 
       case 'MinibossPig':
       case 'Ghostham': {
+        // Tusked armored war-boar (Ghostham = spectral palette swap)
         const isGhost = key === 'Ghostham';
-        const body = isGhost ? 0x80d8ff : 0xc97b70;
-        const armor = isGhost ? 0x4b2a85 : 0x4b5563;
-        const trim = isGhost ? 0x70f5ff : 0xffc83b;
-        const crest = isGhost ? 0xc05eff : 0xd62839;
-        pair = makePair([
-          dodec(0.95, body, [0, 1.08, 0], undefined, [1.05, 0.92, 1.38]),
-          box(1.56, 0.82, 1.15, armor, [0, 1.24, 0.05]),
-          box(1.66, 0.16, 1.24, trim, [0, 1.24, 0.05]),
-          cone(0.22, 0.52, 4, crest, [0, 1.88, 0.45]),
-          cone(0.22, 0.56, 4, crest, [0, 1.9, 0.0]),
-          cone(0.2, 0.48, 4, crest, [0, 1.84, -0.45]),
-          cyl(0.36, 0.46, 0.52, 7, isGhost ? 0xa6ecff : 0xe6978c, [0, 1.0, 1.34], [Math.PI * 0.5, 0, 0]),
-          cone(0.14, 0.72, 5, isGhost ? 0x70f5ff : 0xfff8e6, [-0.46, 1.18, 1.44], [0.75, 0, 0.35]),
-          cone(0.14, 0.72, 5, isGhost ? 0x70f5ff : 0xfff8e6, [0.46, 1.18, 1.44], [0.75, 0, -0.35]),
-          box(0.18, 0.12, 0.1, isGhost ? 0xff2ec4 : 0xffd23f, [-0.42, 1.38, 1.06]),
-          box(0.18, 0.12, 0.1, isGhost ? 0xff2ec4 : 0xffd23f, [0.42, 1.38, 1.06]),
-          cyl(0.2, 0.18, 0.62, 6, isGhost ? 0x3b246e : 0x3b3033, [-0.54, 0.31, 0.62]),
-          cyl(0.2, 0.18, 0.62, 6, isGhost ? 0x3b246e : 0x3b3033, [0.54, 0.31, 0.62]),
-          cyl(0.2, 0.18, 0.62, 6, isGhost ? 0x3b246e : 0x3b3033, [-0.54, 0.31, -0.62]),
-          cyl(0.2, 0.18, 0.62, 6, isGhost ? 0x3b246e : 0x3b3033, [0.54, 0.31, -0.62]),
-        ], isGhost ? 'spectral_ectoplasm' : 'character_palette', 0.068, {
+        pair = makePair(warBoarParts(isGhost), isGhost ? 'spectral_ectoplasm' : 'character_palette', 0.055, {
           emissiveHex: isGhost ? 0x5c2d91 : 0x000000,
-          emissiveIntensity: isGhost ? 0.35 : 0,
+          emissiveIntensity: isGhost ? 0.28 : 0,
+          gloss: isGhost ? undefined : 0.25,
         });
         break;
       }
 
       case 'CalciumDad':
-        // Crowned Skeleton King Miniboss w/ royal purple cloak & giant bone greatsword!
-        pair = makePair([
-          cyl(0.18, 0.2, 1.25, 6, 0xf5f0de, [0, 1.65, 0]),
-          box(1.12, 0.18, 0.64, 0xf5f0de, [0, 2.05, 0.04]),
-          box(0.96, 0.16, 0.56, 0xf5f0de, [0, 1.72, 0.04]),
-          box(0.8, 0.16, 0.48, 0xf5f0de, [0, 1.4, 0.04]),
-          octa(0.32, 0x5cf7ff, [0, 1.82, 0.12]), // soul-fire ribcage heart
-          box(1.22, 2.15, 0.16, 0x592680, [0, 1.25, -0.45], [0.15, 0, 0]),
-          cyl(0.16, 0.14, 1.05, 6, 0xf2ebd9, [-0.36, 0.52, 0]),
-          cyl(0.16, 0.14, 1.05, 6, 0xf2ebd9, [0.36, 0.52, 0]),
-          // Giant crowned skull
-          dodec(0.68, 0xfaf5e6, [0, 2.75, 0.06]),
-          box(0.54, 0.26, 0.42, 0xf2ebd9, [0, 2.28, 0.26]),
-          box(0.22, 0.2, 0.14, 0x100c1a, [-0.22, 2.78, 0.64]),
-          box(0.22, 0.2, 0.14, 0x100c1a, [0.22, 2.78, 0.64]),
-          box(0.1, 0.1, 0.16, 0x5cf7ff, [-0.22, 2.78, 0.66]),
-          box(0.1, 0.1, 0.16, 0x5cf7ff, [0.22, 2.78, 0.66]),
-          cyl(0.66, 0.52, 0.42, 6, 0xffd23f, [0, 3.45, 0.06]),
-          octa(0.18, 0xff2ec4, [0, 3.48, 0.64]),
-          // Giant two-handed bone greatsword
-          box(0.34, 2.4, 0.14, 0xfaf5e6, [0.95, 2.1, 0.72], [0.45, 0, -0.15]),
-          box(0.86, 0.18, 0.2, 0xffd23f, [0.88, 1.15, 0.28], [0.45, 0, -0.15]),
-        ], 'bone_ivory', 0.072, { emissiveHex: 0x3b186e, emissiveIntensity: 0.25 });
+        // Giant crowned Skeleton King: readable ribcage, royal cloak, soul-fire heart, bone greatsword
+        pair = makePair(calciumDadParts(), 'bone_ivory', 0.055, { emissiveHex: 0x3b186e, emissiveIntensity: 0.16 });
         break;
 
       case 'Ghost':
@@ -3079,64 +1468,14 @@ export class ProceduralLowPolyPack implements IAssetPack {
       case 'GhostRed':
       case 'GhostGrave':
       case 'GhostInvincible': {
+        // Teardrop sheet ghosts: fading two-tone body, tattered hem, hollow eyes + "O" mouth, droopy arms
         const isSteve = key === 'GhostInvincible';
-        const isRed = key === 'GhostRed';
-        const isPurple = key === 'GhostPurple';
         const isGreater = key === 'GreaterGhost';
-        const isGrave = key === 'GhostGrave';
-        const cloakColor = isSteve
-          ? 0xff2e54
-          : isRed
-            ? 0xe63946
-            : isPurple
-              ? 0x9b5de5
-              : isGreater
-                ? 0x221b33
-                : isGrave
-                  ? 0x4dffbe
-                  : 0xbde8ff;
-        const eyeColor = isSteve
-          ? 0xffe45e
-          : isRed
-            ? 0xfff0a3
-            : isPurple
-              ? 0xff66f5
-              : isGreater
-                ? 0xff3b5c
-                : 0xffffff;
-        const parts: ColoredPartSpec[] = [
-          cone(0.56, 1.45, 7, cloakColor, [0, 1.05, 0]),
-          cone(0.2, 0.48, 4, cloakColor, [-0.36, 0.34, 0.16], [Math.PI, 0, 0.15]),
-          cone(0.2, 0.54, 4, cloakColor, [0.36, 0.32, 0.16], [Math.PI, 0, -0.15]),
-          cone(0.22, 0.56, 4, cloakColor, [0, 0.3, -0.36], [Math.PI, 0, 0]),
-          dodec(0.42, cloakColor, [0, 1.72, 0.02]),
-          cone(0.32, 0.52, 5, cloakColor, [0, 2.04, -0.18], [-0.55, 0, 0]),
-          box(0.42, 0.38, 0.24, 0x0b0c14, [0, 1.66, 0.26]),
-          box(0.12, 0.09, 0.08, eyeColor, [-0.12, 1.7, 0.39]),
-          box(0.12, 0.09, 0.08, eyeColor, [0.12, 1.7, 0.39]),
-          cone(0.18, 0.65, 5, cloakColor, [-0.54, 1.18, 0.24], [1.1, 0, 0.35]),
-          cone(0.18, 0.65, 5, cloakColor, [0.54, 1.18, 0.24], [1.1, 0, -0.35]),
-        ];
-        if (isSteve) {
-          parts.push(
-            cyl(0.4, 0.32, 0.28, 6, 0xffd23f, [0, 2.18, 0.02]),
-            octa(0.14, 0xff2ec4, [0, 2.24, 0.32]),
-          );
-        } else if (isGreater) {
-          parts.push(
-            cone(0.1, 0.4, 4, 0xff3b5c, [-0.32, 2.08, 0.04], [0.15, 0, 0.45]),
-            cone(0.1, 0.4, 4, 0xff3b5c, [0.32, 2.08, 0.04], [0.15, 0, -0.45]),
-          );
-        } else if (isGrave) {
-          // Tombstone shoulder shackles!
-          parts.push(
-            box(0.42, 0.62, 0.14, 0x5c647a, [-0.56, 1.56, -0.12], [0, 0.2, 0.25]),
-            box(0.42, 0.62, 0.14, 0x5c647a, [0.56, 1.56, -0.12], [0, -0.2, -0.25]),
-          );
-        }
-        pair = makePair(parts, 'spectral_ectoplasm', isSteve ? 0.072 : 0.052, {
-          emissiveHex: isSteve ? 0x6b0f32 : cloakColor,
-          emissiveIntensity: isSteve ? 0.48 : 0.24,
+        const glowHex =
+          isSteve ? 0x6b0f32 : isGreater ? 0x2a1640 : key === 'GhostRed' ? 0x8a2a36 : key === 'GhostPurple' ? 0x5a3a9a : key === 'GhostGrave' ? 0x2a8a6a : 0x5a9ab8;
+        pair = makePair(ghostParts(key as GhostKind), 'spectral_ectoplasm', isSteve ? 0.055 : 0.045, {
+          emissiveHex: glowHex,
+          emissiveIntensity: isSteve ? 0.4 : 0.22,
         });
         break;
       }
@@ -3160,30 +1499,14 @@ export class ProceduralLowPolyPack implements IAssetPack {
     switch (kind) {
       case 'pine':
         // Valheim / PS1 Tall Woodland Pine: sturdy dark trunk & layered earthy dappled pixel-pine boughs!
-        pair = makePair([
-          lathePart([[0.64, 0.0], [0.42, 0.8], [0.30, 2.8], [0.20, 4.8]], 7, 0x5c3822),
-          lathePart([[0.08, 2.5], [1.35, 1.25], [2.25, 0.25], [1.95, 0.0]], 7, 0xc4d4b8, [0, 2.4, 0], [0.03, 0.2, 0.02]),
-          lathePart([[0.06, 2.2], [1.12, 1.08], [1.85, 0.22], [1.60, 0.0]], 7, 0xd1dec4, [0.05, 3.85, -0.04], [-0.03, 0.75, -0.03]),
-          lathePart([[0.05, 1.9], [0.88, 0.92], [1.45, 0.18], [1.22, 0.0]], 7, 0xdde8d1, [-0.04, 5.25, 0.05], [0.02, 1.3, 0.02]),
-          lathePart([[0.02, 1.65], [0.58, 0.74], [0.95, 0.14], [0.78, 0.0]], 6, 0xe8f2dc, [0.03, 6.45, -0.02], [-0.02, 1.8, 0]),
-        ], 'foliage_pine', 0.054);
+        // Sprint 3A: 5 tiers of jagged drooping bough skirts with cool undersides (LeadPropMeshes)
+        pair = makePair(buildPineTreeParts(), 'foliage_pine', 0.05);
         break;
 
       case 'oak':
         // SIGNATURE VALHEIM / PS1 CROOKED WOODLAND TREE: tall lean dark bark trunk, forked limbs & bold dappled pixel-leaf puff clusters!
-        pair = makePair([
-          // Tall crooked dark trunk with subtle organic bend
-          lathePart([[0.68, 0.0], [0.42, 0.85], [0.34, 2.6], [0.28, 4.1]], 7, 0x59341e, [0, 0, 0], [0.05, 0, 0.06]),
-          cyl(0.18, 0.28, 2.25, 6, 0x52301b, [-0.72, 4.15, 0.25], [0.18, 0, 0.56]),
-          cyl(0.16, 0.26, 2.35, 6, 0x52301b, [0.78, 4.35, -0.22], [-0.15, 0, -0.52]),
-          cyl(0.14, 0.22, 1.85, 6, 0x4a2a17, [0.10, 4.55, 0.65], [0.52, 0, -0.08]),
-          // Bold Valheim multi-puff dappled leaf clusters (white/pale-sage vertex tint so foliage_oak pixel art shines at 100% fidelity!)
-          { geo: createSculptedCanopyCluster(1.85, 0.86, 3), color: 0xd6e0cc, pos: [0.05, 5.55, 0.0] },
-          { geo: createSculptedCanopyCluster(1.48, 0.84, 11), color: 0xc9d6be, pos: [-1.48, 4.85, 0.48] },
-          { geo: createSculptedCanopyCluster(1.44, 0.82, 19), color: 0xdce6d1, pos: [1.52, 5.05, -0.44] },
-          { geo: createSculptedCanopyCluster(1.24, 0.80, 29), color: 0xe6edd8, pos: [0.22, 5.35, 1.18] },
-          { geo: createSculptedCanopyCluster(1.32, 0.82, 43), color: 0xf0f5e4, pos: [0.14, 6.55, 0.12] },
-        ], 'foliage_oak', 0.058);
+        // Sprint 3A: domed crown of 8 faceted overlapping leaf lobes with limbs reaching in (LeadPropMeshes)
+        pair = makePair(buildOakTreeParts(), 'foliage_oak', 0.054);
         break;
 
       case 'castle_tower':
@@ -3438,6 +1761,38 @@ export class ProceduralLowPolyPack implements IAssetPack {
 
   // ---- ALL 12 Interactables + World Structures + Darkness Lamps ----
 
+  /**
+   * Multiplies merged vertex colors that exactly match a glow key hex by an HDR factor so runes,
+   * crystals & lantern panes read as emissive under the toon lighting (one material, zero extra meshes).
+   */
+  private boostGlowColors(geo: THREE.BufferGeometry, keys: ReadonlyArray<readonly [number, number]>): void {
+    const col = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+    if (!col) return;
+    const c = new THREE.Color();
+    const kr: number[] = [];
+    const kg: number[] = [];
+    const kb: number[] = [];
+    for (let k = 0; k < keys.length; k++) {
+      c.setHex(keys[k]![0]);
+      kr.push(c.r);
+      kg.push(c.g);
+      kb.push(c.b);
+    }
+    for (let i = 0; i < col.count; i++) {
+      const r = col.getX(i);
+      const g = col.getY(i);
+      const b = col.getZ(i);
+      for (let k = 0; k < keys.length; k++) {
+        if (Math.abs(r - kr[k]!) < 1e-5 && Math.abs(g - kg[k]!) < 1e-5 && Math.abs(b - kb[k]!) < 1e-5) {
+          const m = keys[k]![1];
+          col.setXYZ(i, r * m, g * m, b * m);
+          break;
+        }
+      }
+    }
+    col.needsUpdate = true;
+  }
+
   public getInteractableGeometryPair(
     kind: InteractableKind | 'BossPortal' | 'BossPylon' | 'CryptAltar' | 'DarknessLamp',
     variant: InteractableVariant = 'normal',
@@ -3450,53 +1805,180 @@ export class ProceduralLowPolyPack implements IAssetPack {
     let pair: LowPolyGeometryPair;
     const effectiveKind = kind === 'BossSpawner' && variant === 'crypt_altar' ? 'CryptAltar' : kind;
 
+    // HDR glow keys (unique hexes boosted after merge -> self-lit runes / crystals / panes)
+    const G_CYAN = 0x4ef6fe;
+    const G_GOLD = 0xffe25d;
+    const G_RED = 0xff2d4f;
+    const G_GREEN = 0x5dff8f;
+    const G_VIOLET = 0xc964fe;
+    const G_EMBER = 0xffb02e;
+    const G_SOFT = 0x6cf2ff;
+    const glowKeys: ReadonlyArray<readonly [number, number]> = [
+      [G_CYAN, 2.8], [G_GOLD, 2.4], [G_RED, 2.8], [G_GREEN, 2.6], [G_VIOLET, 2.8], [G_EMBER, 2.6], [G_SOFT, 1.6],
+    ];
+    const glowPair = (
+      parts: readonly ColoredPartSpec[],
+      textureKey: ProceduralTextureId,
+      outline: number,
+      extra?: { emissiveHex?: number; emissiveIntensity?: number; gloss?: number },
+    ): LowPolyGeometryPair => {
+      const p = makePair(parts, textureKey, outline, extra);
+      this.boostGlowColors(p.geometry, glowKeys);
+      return p;
+    };
+
     switch (effectiveKind) {
       case 'ChargeShrine': {
+        // Rune-carved stepped stone plinth + tapered pedestal holding a floating faceted crystal.
         const isGold = variant === 'golden';
-        const stone = isGold ? 0xd9a73b : 0x768699;
-        const crystal = used ? 0x4e6173 : isGold ? 0xffe45e : 0x4df5ff;
-        pair = makePair([
-          cyl(1.25, 1.48, 0.45, 8, isGold ? 0xb58326 : 0x566475, [0, 0.22, 0]),
-          cyl(0.88, 1.05, 0.36, 8, stone, [0, 0.62, 0]),
-          cyl(0.42, 0.68, 2.85, 6, stone, [0, 2.2, 0]),
-          octa(0.52, crystal, [0, 4.15, 0], undefined, [0.85, 1.38, 0.85]),
-          torus(0.74, 0.075, 5, 8, isGold ? 0xffe45e : 0x62f5ff, [0, 4.15, 0], [Math.PI * 0.5, 0, 0]),
-        ], 'shrine_rune', 0.068, {
-          emissiveHex: used ? 0x000000 : isGold ? 0xffb703 : 0x1fc7e8,
-          emissiveIntensity: used ? 0 : 0.35,
+        const stoneA = isGold ? 0xd6a84e : 0x9aa5b4;
+        const stoneB = isGold ? 0xae7f2e : 0x6f7c8e;
+        const stoneC = isGold ? 0x7f5c22 : 0x525d6d;
+        const glow = used ? 0x58626f : isGold ? G_GOLD : G_CYAN;
+        const parts: ColoredPartSpec[] = [
+          cyl(1.45, 1.6, 0.3, 8, stoneC, [0, 0.15, 0]),
+          cyl(1.12, 1.26, 0.28, 8, stoneB, [0, 0.44, 0]),
+          torus(1.3, 0.04, 3, 16, glow, [0, 0.31, 0], [Math.PI * 0.5, 0, 0]),
+          cyl(0.62, 0.82, 0.22, 4, stoneB, [0, 0.69, 0], [0, Math.PI * 0.25, 0]),
+          cyl(0.5, 0.68, 2.0, 4, stoneA, [0, 1.8, 0], [0, Math.PI * 0.25, 0]),
+          cyl(0.84, 0.62, 0.3, 4, stoneB, [0, 2.95, 0], [0, Math.PI * 0.25, 0]),
+        ];
+        for (let f = 0; f < 4; f++) {
+          const a = f * Math.PI * 0.5;
+          const sa = Math.sin(a);
+          const ca = Math.cos(a);
+          const d = 0.44;
+          parts.push(
+            box(0.07, 1.05, 0.05, glow, [sa * d, 1.75, ca * d], [0, a, 0]),
+            box(0.26, 0.06, 0.05, glow, [sa * (d + 0.01), 1.42, ca * (d + 0.01)], [0, a, 0]),
+            box(0.2, 0.06, 0.05, glow, [sa * (d - 0.01), 2.06, ca * (d - 0.01)], [0, a, 0]),
+            octa(0.08, glow, [sa * (d - 0.02), 2.48, ca * (d - 0.02)], [0, a, 0], [1, 1.3, 0.5]),
+          );
+          const pa = a + Math.PI * 0.25;
+          parts.push(
+            cone(0.07, 0.6, 4, stoneA, [Math.sin(pa) * 0.5, 3.36, Math.cos(pa) * 0.5], [Math.cos(pa) * -0.28, 0, Math.sin(pa) * 0.28]),
+          );
+        }
+        parts.push(
+          octa(0.5, glow, [0, 3.85, 0], [0, 0.35, 0], [0.72, 1.55, 0.72]),
+          octa(0.16, glow, [0.78, 3.95, 0.22], [0, 0.6, 0.25], [0.6, 1.4, 0.6]),
+          octa(0.13, glow, [-0.64, 3.5, -0.42], [0, 0.2, -0.3], [0.6, 1.4, 0.6]),
+        );
+        pair = glowPair(parts, 'shrine_rune', 0.062, {
+          emissiveHex: used ? 0x000000 : isGold ? 0x3a2600 : 0x00262e,
+          emissiveIntensity: used ? 0 : 0.5,
+          gloss: 0.15,
         });
         break;
       }
 
       case 'Chest': {
-        const wood =
-          variant === 'evil' ? 0x4a1e3d : variant === 'ghost' ? 0x2a6c85 : variant === 'free' ? 0x2d7a47 : variant === 'golden' ? 0xe8b22c : 0x9c5c2d;
-        const trim =
-          variant === 'evil' ? 0xff3864 : variant === 'ghost' ? 0x70f5ff : variant === 'free' ? 0x7df76d : 0xffd23f;
-        const lidRotX = used ? -1.15 : 0;
-        const lidY = used ? 1.18 : 0.92;
-        const lidZ = used ? -0.34 : 0;
-        pair = makePair([
-          box(1.36, 0.72, 0.92, wood, [0, 0.36, 0]),
-          box(1.42, 0.14, 0.98, trim, [0, 0.68, 0]),
-          box(0.24, 0.28, 0.12, trim, [0, 0.66, 0.48]),
-          cyl(0.46, 0.46, 1.38, 7, wood, [0, lidY, lidZ], [lidRotX, 0, Math.PI * 0.5]),
-          box(0.16, 0.5, 0.96, trim, [-0.46, lidY, lidZ], [lidRotX, 0, 0]),
-          box(0.16, 0.5, 0.96, trim, [0.46, lidY, lidZ], [lidRotX, 0, 0]),
-        ], 'chest_wood', 0.056, { emissiveHex: used ? 0x000000 : trim, emissiveIntensity: used ? 0 : 0.16, gloss: 0.4 });
+        // Iron/brass-bound plank chest with a domed hinged lid (opens back when used).
+        type ChestPal = { wood: number; dark: number; metal: number; trim: number; gem: number | null };
+        const pal: ChestPal =
+          variant === 'evil'
+            ? { wood: 0x3d1a33, dark: 0x260d20, metal: 0x1d1724, trim: 0x8a2a3e, gem: G_RED }
+            : variant === 'ghost'
+              ? { wood: 0x2f6f84, dark: 0x1f4b5c, metal: 0x9fe9f2, trim: 0x70e5f0, gem: G_CYAN }
+              : variant === 'free'
+                ? { wood: 0x2f7a46, dark: 0x1f5530, metal: 0x3d4452, trim: 0xa6e86a, gem: G_GREEN }
+                : variant === 'golden'
+                  ? { wood: 0xe2b043, dark: 0xb3842a, metal: 0xfff2cc, trim: 0xfff6dc, gem: G_CYAN }
+                  : { wood: 0x8f5832, dark: 0x5f3820, metal: 0x3b4250, trim: 0xd9a640, gem: null };
+        const parts: ColoredPartSpec[] = [];
+        if (variant === 'monke_cage') {
+          // Bamboo monke cage w/ glowing banana
+          parts.push(
+            box(1.5, 0.16, 1.1, 0x6b4a22, [0, 0.08, 0]),
+            box(1.5, 0.14, 1.1, 0x6b4a22, [0, 1.5, 0]),
+            dodec(0.18, 0x9c6a3a, [0, 1.65, 0], undefined, [1.6, 0.5, 1.2]),
+          );
+          for (let b = 0; b < 6; b++) {
+            const bx = -0.6 + b * 0.24;
+            parts.push(cyl(0.045, 0.045, 1.3, 5, 0xc7a35a, [bx, 0.8, 0.48]), cyl(0.045, 0.045, 1.3, 5, 0xc7a35a, [bx, 0.8, -0.48]));
+          }
+          parts.push(
+            cyl(0.045, 0.045, 1.3, 5, 0xc7a35a, [-0.68, 0.8, 0]),
+            cyl(0.045, 0.045, 1.3, 5, 0xc7a35a, [0.68, 0.8, 0]),
+            torus(0.2, 0.06, 3, 8, used ? 0x8a7a4a : G_GOLD, [0, 0.55, 0], [0, 0, 0], undefined, Math.PI * 0.8),
+          );
+          pair = glowPair(parts, 'chest_wood', 0.05, { gloss: 0.2 });
+          break;
+        }
+        parts.push(
+          box(1.48, 0.1, 1.0, pal.dark, [0, 0.05, 0]),
+          box(1.4, 0.64, 0.92, pal.wood, [0, 0.42, 0]),
+          box(1.41, 0.025, 0.93, pal.dark, [0, 0.3, 0]),
+          box(1.41, 0.025, 0.93, pal.dark, [0, 0.52, 0]),
+          box(1.44, 0.07, 0.96, pal.trim, [0, 0.72, 0]),
+          box(0.26, 0.3, 0.06, pal.trim, [0, 0.58, 0.48]),
+          box(0.06, 0.1, 0.03, 0x15100c, [0, 0.56, 0.515]),
+        );
+        for (const sx of [-1, 1]) {
+          parts.push(
+            box(0.12, 0.66, 0.95, pal.metal, [sx * 0.38, 0.41, 0]),
+            box(0.15, 0.7, 0.15, pal.metal, [sx * 0.67, 0.41, 0.43]),
+            box(0.15, 0.7, 0.15, pal.metal, [sx * 0.67, 0.41, -0.43]),
+          );
+        }
+        if (used) parts.push(box(1.3, 0.04, 0.82, 0x1a120c, [0, 0.735, 0]));
+        // Hinged domed lid (local offsets relative to the back-top hinge, rotated about X when open)
+        const hingeY = 0.755;
+        const hingeZ = -0.46;
+        const ang = used ? -1.95 : 0;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const lid = (geo: THREE.BufferGeometry, color: number, o: V3, rot: V3, scale?: V3): ColoredPartSpec => ({
+          geo,
+          color,
+          pos: [o[0], hingeY + o[1] * ca - o[2] * sa, hingeZ + o[1] * sa + o[2] * ca],
+          rot: [rot[0] + ang, rot[1], rot[2]],
+          scale,
+        });
+        const half = (r: number, len: number) => new THREE.CylinderGeometry(r, r, len, 8, 1, false, 0, Math.PI);
+        parts.push(
+          lid(half(0.46, 1.4), pal.wood, [0, 0, 0.46], [0, 0, Math.PI * 0.5]),
+          lid(half(0.485, 0.13), pal.metal, [-0.38, 0, 0.46], [0, 0, Math.PI * 0.5]),
+          lid(half(0.485, 0.13), pal.metal, [0.38, 0, 0.46], [0, 0, Math.PI * 0.5]),
+          lid(new THREE.BoxGeometry(1.44, 0.06, 0.96), pal.trim, [0, 0.03, 0.46], [0, 0, 0]),
+          lid(new THREE.BoxGeometry(0.2, 0.18, 0.06), pal.trim, [0, 0.06, 0.95], [0, 0, 0]),
+        );
+        if (pal.gem !== null) {
+          parts.push(lid(new THREE.OctahedronGeometry(0.11, 0), used ? 0x5a5560 : pal.gem, [0, 0.5, 0.46], [0, 0, 0], [1, 1.2, 1]));
+        }
+        if (variant === 'evil') {
+          parts.push(
+            lid(new THREE.ConeGeometry(0.07, 0.3, 4), 0xe6dccb, [-0.5, 0.44, 0.46], [0, 0, 0.4]),
+            lid(new THREE.ConeGeometry(0.07, 0.3, 4), 0xe6dccb, [0.5, 0.44, 0.46], [0, 0, -0.4]),
+          );
+        }
+        pair = glowPair(parts, 'chest_wood', 0.052, {
+          emissiveHex: used || pal.gem === null ? 0x000000 : pal.trim,
+          emissiveIntensity: used ? 0 : 0.05,
+          gloss: variant === 'golden' ? 0.6 : 0.35,
+        });
         break;
       }
 
       case 'Pot': {
         if (variant === 'pumpkin') {
-          // Carved glowing Jack-O-Lantern Pumpkin!
-          pair = makePair([
-            dodec(0.64, 0xf27127, [0, 0.55, 0], undefined, [1.14, 0.88, 1.14]),
-            cyl(0.08, 0.13, 0.34, 5, 0x3b8532, [0, 1.12, 0], [0.15, 0, 0.22]),
-            box(0.16, 0.14, 0.08, 0xffe45e, [-0.22, 0.66, 0.64]),
-            box(0.16, 0.14, 0.08, 0xffe45e, [0.22, 0.66, 0.64]),
-            box(0.42, 0.12, 0.08, 0xffae19, [0, 0.4, 0.66]),
-          ], 'character_palette', 0.05, { emissiveHex: 0xd95814, emissiveIntensity: 0.24 });
+          // Ribbed low-poly Jack-O-Lantern: 6 lobes, curly stem + leaf, glowing carved face.
+          const parts: ColoredPartSpec[] = [dodec(0.42, 0xd95f1c, [0, 0.46, 0], undefined, [1.0, 0.9, 1.0])];
+          for (let k = 0; k < 6; k++) {
+            const a = (k / 6) * Math.PI * 2;
+            parts.push(ico(0.36, k % 2 === 0 ? 0xf27a27 : 0xe86a1e, [Math.sin(a) * 0.3, 0.44, Math.cos(a) * 0.3], [0, a, 0], [0.78, 1.08, 1.0]));
+          }
+          const face = used ? 0x3a2412 : G_EMBER;
+          parts.push(
+            cyl(0.06, 0.09, 0.3, 5, 0x4a6e26, [0.02, 0.92, 0], [0.2, 0, 0.18]),
+            box(0.26, 0.02, 0.14, 0x3f8a2e, [0.16, 0.86, 0.06], [0.1, 0.5, 0.35]),
+            box(0.13, 0.13, 0.06, face, [-0.17, 0.56, 0.645], [0, 0, Math.PI * 0.25]),
+            box(0.13, 0.13, 0.06, face, [0.17, 0.56, 0.645], [0, 0, Math.PI * 0.25]),
+            box(0.38, 0.09, 0.06, face, [0, 0.33, 0.62], [-0.15, 0, 0]),
+            box(0.08, 0.08, 0.06, face, [-0.1, 0.39, 0.63], [-0.15, 0, 0]),
+            box(0.08, 0.08, 0.06, face, [0.1, 0.39, 0.63], [-0.15, 0, 0]),
+          );
+          pair = glowPair(parts, 'character_palette', 0.048, { emissiveHex: 0x2a0e00, emissiveIntensity: used ? 0 : 0.4 });
         } else if (variant === 'tumbleweed') {
           pair = makePair([
             ico(0.64, 0xc29353, [0, 0.64, 0]),
@@ -3505,72 +1987,134 @@ export class ProceduralLowPolyPack implements IAssetPack {
             cone(0.14, 0.46, 4, 0xa87c42, [0.1, 1.15, 0]),
           ], 'bark_grain', 0.048);
         } else {
+          // Lathe-turned terracotta amphora w/ painted band, zigzag glaze & dark mouth.
           pair = makePair([
-            cyl(0.32, 0.42, 0.32, 8, 0xd97a48, [0, 0.16, 0]),
-            dodec(0.56, 0xe68a55, [0, 0.62, 0], undefined, [1.0, 1.05, 1.0]),
-            cyl(0.36, 0.26, 0.26, 8, 0xc96b3a, [0, 1.12, 0]),
-            torus(0.34, 0.07, 5, 8, 0xf2c97e, [0, 1.24, 0], [Math.PI * 0.5, 0, 0]),
-          ], 'ceramic_pot', 0.048);
+            lathePart([
+              [0.0, 0], [0.28, 0], [0.36, 0.07], [0.5, 0.32], [0.56, 0.55], [0.5, 0.78],
+              [0.33, 0.96], [0.25, 1.06], [0.3, 1.16], [0.33, 1.22], [0.27, 1.24], [0.2, 1.2],
+            ], 9, 0xcf7346),
+            cyl(0.565, 0.555, 0.12, 9, 0xf0d29a, [0, 0.52, 0]),
+            cyl(0.53, 0.5, 0.05, 9, 0x8a3a22, [0, 0.66, 0]),
+            cyl(0.5, 0.53, 0.05, 9, 0x8a3a22, [0, 0.38, 0]),
+            cyl(0.21, 0.21, 0.02, 9, 0x2a1610, [0, 1.205, 0]),
+            torus(0.13, 0.035, 3, 6, 0xb5603a, [0.36, 0.98, 0], [0, 0, 0.5], undefined, Math.PI),
+            torus(0.13, 0.035, 3, 6, 0xb5603a, [-0.36, 0.98, 0], [0, Math.PI, 0.5], undefined, Math.PI),
+          ], 'ceramic_pot', 0.046, { gloss: 0.35 });
         }
         break;
       }
 
-      case 'ShrineMoai':
-        // Iconic Easter Island Carved Moai Head w/ deep brow, long angular nose, glowing eyes & mossy crown!
-        pair = makePair([
-          box(2.1, 0.42, 1.6, 0x5c6875, [0, 0.21, 0]),
-          box(1.55, 2.85, 1.22, 0x808f9e, [0, 1.82, 0]),
-          box(1.66, 0.42, 0.64, 0x677585, [0, 2.75, 0.56]), // heavy overhanging brow
-          box(0.42, 1.15, 0.58, 0x9aaaba, [0, 2.02, 0.68]), // long angular moai nose
-          box(0.95, 0.18, 0.26, 0x4a5568, [0, 1.18, 0.62]), // stoic mouth
-          box(0.26, 0.2, 0.16, used ? 0x3b4454 : 0x5cf7ff, [-0.42, 2.42, 0.62]),
-          box(0.26, 0.2, 0.16, used ? 0x3b4454 : 0x5cf7ff, [0.42, 2.42, 0.62]),
-          box(0.28, 0.92, 0.34, 0x738291, [-0.88, 2.1, 0.08]), // carved side ears
-          box(0.28, 0.92, 0.34, 0x738291, [0.88, 2.1, 0.08]),
-          dodec(0.75, 0x59b842, [0, 3.32, -0.05], undefined, [1.3, 0.35, 1.1]),
-        ], 'terrain_cliff', 0.072, { emissiveHex: used ? 0x000000 : 0x1fc7e8, emissiveIntensity: used ? 0 : 0.2 });
-        break;
-
-      case 'ShadyGuy': {
-        // Cloaked enigmatic merchant stall w/ wooden cart, striped awning & glowing rarity lantern!
-        const lanternHex = variant === 'golden' ? 0xffd23f : variant === 'evil' ? 0xd946ef : 0x52f2ff;
-        pair = makePair([
-          // Cloaked Shady Guy behind stall
-          cone(0.68, 1.85, 7, 0x26203b, [-0.25, 0.92, -0.35]),
-          dodec(0.45, 0x362d54, [-0.25, 1.98, -0.35]),
-          box(0.12, 0.08, 0.08, 0xffd23f, [-0.39, 2.0, 0.03]),
-          box(0.12, 0.08, 0.08, 0xffd23f, [-0.11, 2.0, 0.03]),
-          // Timber merchant table + wares crates
-          box(2.25, 0.82, 0.95, 0x7d4c2a, [0, 0.41, 0.55]),
-          box(2.4, 0.14, 1.08, 0x9c6138, [0, 0.86, 0.55]),
-          box(0.46, 0.42, 0.46, 0x5c361d, [-0.62, 1.12, 0.55]),
-          octa(0.2, 0xffd23f, [0.05, 1.14, 0.55]),
-          // Canopy corner poles & striped awning roof
-          cyl(0.08, 0.09, 2.75, 6, 0x5c361d, [-1.05, 1.38, 0.9]),
-          cyl(0.08, 0.09, 2.75, 6, 0x5c361d, [1.05, 1.38, 0.9]),
-          box(2.45, 0.18, 1.45, 0x4c286b, [0, 2.8, 0.35], [0.22, 0, 0]),
-          box(0.8, 0.2, 1.47, 0xffc83b, [0, 2.82, 0.35], [0.22, 0, 0]),
-          // Hanging glowing rarity lantern!
-          cyl(0.04, 0.04, 0.4, 5, 0x262c3b, [0.95, 2.45, 0.95]),
-          octa(0.28, used ? 0x4b5563 : lanternHex, [0.95, 2.1, 0.95]),
-        ], 'chest_wood', 0.06, { emissiveHex: used ? 0x000000 : lanternHex, emissiveIntensity: used ? 0 : 0.32 });
+      case 'ShrineMoai': {
+        // Stylized Moai: tapered monolith head w/ heavy brow, long nose, pursed lips, glowing eye
+        // sockets, elongated ears, red scoria pukao topknot & moss tufts on a carved torso.
+        const st = 0x7f8b98;
+        const stD = 0x5d6774;
+        const stL = 0x9aa6b3;
+        const eye = used ? 0x323a46 : G_CYAN;
+        pair = glowPair([
+          box(2.0, 0.4, 1.6, stD, [0, 0.2, 0]),
+          dodec(0.22, stD, [0.85, 0.48, 0.55]),
+          dodec(0.16, stD, [-0.9, 0.45, -0.4]),
+          box(1.5, 0.82, 1.05, st, [0, 0.81, 0]),
+          box(0.12, 0.6, 0.1, stD, [-0.52, 0.86, 0.53]),
+          box(0.12, 0.6, 0.1, stD, [0.52, 0.86, 0.53]),
+          box(0.42, 0.1, 0.1, stD, [-0.26, 0.6, 0.54]),
+          box(0.42, 0.1, 0.1, stD, [0.26, 0.6, 0.54]),
+          cyl(0.8, 0.66, 2.1, 4, st, [0, 2.27, -0.02], [0, Math.PI * 0.25, 0], [1, 1, 0.82]),
+          box(1.2, 0.3, 0.44, stD, [0, 2.78, 0.33]),
+          box(0.32, 0.18, 0.1, 0x262b34, [-0.27, 2.52, 0.42]),
+          box(0.32, 0.18, 0.1, 0x262b34, [0.27, 2.52, 0.42]),
+          box(0.17, 0.08, 0.06, eye, [-0.27, 2.52, 0.47]),
+          box(0.17, 0.08, 0.06, eye, [0.27, 2.52, 0.47]),
+          box(0.26, 0.85, 0.3, stL, [0, 2.22, 0.5], [0.1, 0, 0]),
+          box(0.38, 0.18, 0.32, stL, [0, 1.84, 0.56]),
+          box(0.62, 0.12, 0.14, stD, [0, 1.56, 0.45]),
+          box(0.5, 0.08, 0.12, stD, [0, 1.44, 0.46]),
+          box(0.82, 0.32, 0.5, st, [0, 1.3, 0.25]),
+          box(0.12, 0.95, 0.28, stD, [-0.6, 2.22, 0.0]),
+          box(0.12, 0.95, 0.28, stD, [0.6, 2.22, 0.0]),
+          cyl(0.52, 0.57, 0.42, 8, 0xa5513a, [0, 3.55, -0.04]),
+          cyl(0.42, 0.52, 0.1, 8, 0x8a3f2c, [0, 3.8, -0.04]),
+          dodec(0.42, 0x5aa844, [0.28, 3.86, 0.08], undefined, [1.1, 0.3, 0.9]),
+          dodec(0.3, 0x5aa844, [-0.6, 1.24, 0.3], undefined, [1, 0.35, 1]),
+        ], 'terrain_cliff', 0.066, { emissiveHex: used ? 0x000000 : 0x001e24, emissiveIntensity: used ? 0 : 0.4 });
         break;
       }
 
-      case 'Microwave':
-        // Chunky retro pixel Microwave on crate w/ glowing cyan glass door & keypad!
-        pair = makePair([
-          box(1.5, 0.72, 1.18, 0x546070, [0, 0.36, 0]),
-          box(1.66, 1.04, 1.06, used ? 0x4a4540 : 0xebe4d1, [0, 1.24, 0]),
-          // Glowing glass door + inner silhouette
-          box(0.96, 0.68, 0.1, used ? 0x1e242e : 0x38f2ff, [-0.22, 1.24, 0.52]),
-          box(0.82, 0.54, 0.12, used ? 0x11151c : 0x99faff, [-0.22, 1.24, 0.53]),
-          // Control panel + chunky retro buttons & twist dial
-          box(0.38, 0.74, 0.1, 0x2a3342, [0.52, 1.24, 0.52]),
-          box(0.24, 0.16, 0.12, used ? 0x52525b : 0x4dff77, [0.52, 1.46, 0.54]),
-          cyl(0.1, 0.1, 0.12, 6, 0xff4d5e, [0.52, 1.06, 0.56], [Math.PI * 0.5, 0, 0]),
-        ], 'character_palette', 0.058, { emissiveHex: used ? 0x000000 : 0x1fc7e8, emissiveIntensity: used ? 0 : 0.32 });
+      case 'ShadyGuy': {
+        // Hooded wandering merchant: robe + pointed hood w/ glowing eyes in the void, lantern staff,
+        // heavy wares backpack & a patterned rug laid with potions.
+        const lantern = used ? 0x4b5563 : variant === 'golden' ? G_GOLD : variant === 'evil' ? G_VIOLET : G_CYAN;
+        const eyes = used ? 0x4b5563 : variant === 'evil' ? G_RED : G_GOLD;
+        const robe = 0x2e2645;
+        const cloak = 0x3b3159;
+        pair = glowPair([
+          box(1.9, 0.04, 1.25, 0x8a2a3a, [0.15, 0.02, 0.9]),
+          box(1.92, 0.045, 0.12, 0xd9a640, [0.15, 0.025, 0.9]),
+          box(0.12, 0.045, 1.27, 0xd9a640, [0.15, 0.026, 0.9]),
+          cone(0.62, 1.7, 7, robe, [0, 0.85, -0.1]),
+          cone(0.5, 0.62, 7, cloak, [0, 1.62, -0.1]),
+          cone(0.36, 0.72, 6, 0x2a2240, [0, 2.17, -0.16], [-0.28, 0, 0]),
+          dodec(0.26, 0x0b0912, [0, 1.98, 0.06], undefined, [1, 1.05, 0.7]),
+          box(0.08, 0.05, 0.04, eyes, [-0.08, 2.0, 0.24]),
+          box(0.08, 0.05, 0.04, eyes, [0.08, 2.0, 0.24]),
+          cyl(0.1, 0.15, 0.6, 5, cloak, [-0.36, 1.32, 0.18], [0.9, 0, 0.35]),
+          cyl(0.1, 0.15, 0.6, 5, cloak, [0.38, 1.4, 0.12], [0.6, 0, -0.4]),
+          cyl(0.04, 0.05, 2.35, 5, 0x5c3a1d, [0.56, 1.16, 0.28]),
+          box(0.32, 0.05, 0.05, 0x26222e, [0.68, 2.32, 0.28]),
+          cone(0.17, 0.13, 6, 0x26222e, [0.8, 2.22, 0.28]),
+          cyl(0.13, 0.13, 0.22, 6, lantern, [0.8, 2.04, 0.28]),
+          cyl(0.15, 0.15, 0.04, 6, 0x26222e, [0.8, 1.92, 0.28]),
+          box(0.72, 0.82, 0.45, 0x7d4c2a, [0, 1.32, -0.62]),
+          box(0.74, 0.08, 0.47, 0x4a2c16, [0, 1.5, -0.62]),
+          cyl(0.15, 0.15, 0.82, 6, 0xa8452a, [0, 1.86, -0.62], [0, 0, Math.PI * 0.5]),
+          dodec(0.14, 0xd97a48, [-0.44, 1.0, -0.56]),
+          dodec(0.12, 0xc9d3dd, [0.44, 1.1, -0.58]),
+          cyl(0.08, 0.1, 0.24, 6, G_RED, [-0.25, 0.14, 1.0]),
+          cyl(0.08, 0.1, 0.24, 6, G_CYAN, [0.05, 0.14, 1.12]),
+          cyl(0.08, 0.1, 0.24, 6, G_GREEN, [0.35, 0.14, 0.98]),
+          box(0.4, 0.3, 0.3, 0x9c6138, [0.78, 0.17, 0.95]),
+          octa(0.12, G_GOLD, [0.78, 0.44, 0.95]),
+          box(0.6, 0.5, 0.6, 0x9c6138, [-0.85, 0.25, 0.6]),
+          box(0.62, 0.06, 0.62, 0x6a4022, [-0.85, 0.42, 0.6]),
+        ], 'chest_wood', 0.054, { gloss: 0.15 });
         break;
+      }
+
+      case 'Microwave': {
+        // Chunky retro countertop microwave on a slatted crate: glowing window, LCD, keypad & dial.
+        const shell = used ? 0x5a544c : 0xe6dcc4;
+        const shellD = used ? 0x48433c : 0xc9bea4;
+        const parts: ColoredPartSpec[] = [
+          box(1.4, 0.66, 1.1, 0x8a5a32, [0, 0.33, 0]),
+          box(1.42, 0.08, 1.12, 0x5f3c20, [0, 0.12, 0]),
+          box(1.42, 0.08, 1.12, 0x5f3c20, [0, 0.54, 0]),
+          box(1.6, 0.95, 1.0, shell, [0, 1.2, 0]),
+          box(1.5, 0.08, 0.92, shellD, [0, 1.7, 0]),
+          box(1.0, 0.72, 0.06, 0x3a4250, [-0.24, 1.2, 0.51]),
+          box(0.82, 0.54, 0.05, used ? 0x1e242e : G_SOFT, [-0.24, 1.2, 0.54]),
+          box(0.08, 0.5, 0.03, used ? 0x2a313c : 0xffffff, [-0.48, 1.2, 0.565], [0, 0, 0.45]),
+          box(0.06, 0.5, 0.1, 0xc0c8d0, [0.3, 1.2, 0.58]),
+          box(0.36, 0.72, 0.06, 0x2a3342, [0.56, 1.2, 0.51]),
+          box(0.26, 0.12, 0.04, used ? 0x2a2a2a : G_GREEN, [0.56, 1.46, 0.55]),
+          cyl(0.08, 0.08, 0.06, 8, 0xff4d5e, [0.56, 1.0, 0.55], [Math.PI * 0.5, 0, 0]),
+        ];
+        for (const sx of [-1, 1]) {
+          parts.push(
+            box(0.12, 0.06, 0.12, 0x222831, [sx * 0.66, 0.69, 0.4]),
+            box(0.12, 0.06, 0.12, 0x222831, [sx * 0.66, 0.69, -0.4]),
+          );
+        }
+        for (let k = 0; k < 3; k++) {
+          parts.push(
+            box(0.08, 0.06, 0.04, 0xd0d6de, [0.5, 1.32 - k * 0.1, 0.55]),
+            box(0.08, 0.06, 0.04, 0xd0d6de, [0.62, 1.32 - k * 0.1, 0.55]),
+            box(0.02, 0.06, 0.5, 0x3a3a40, [0.81, 1.08 + k * 0.12, 0]),
+          );
+        }
+        pair = glowPair(parts, 'character_palette', 0.054, { gloss: 0.35 });
+        break;
+      }
 
       case 'ShrineGreed':
         // Opulent Golden Altar of Greed w/ overflowing chalice & coin mounds!
@@ -3677,34 +2221,59 @@ export class ProceduralLowPolyPack implements IAssetPack {
         break;
 
       case 'BossPylon':
-        // Hexagonal Obsidian-Gold FinalBossMap Pylon Pillar w/ glowing energy conduit crystal!
+        // Obsidian obelisk pylon: stepped hex base, buttress fins, gold collars & a pronged cradle.
+        // The state-colored crystal + rune bands are a separate per-slot glow mesh (EntityInstancer).
         pair = makePair([
-          cyl(1.25, 1.55, 0.65, 6, 0x1e162e, [0, 0.32, 0]),
-          cyl(1.02, 1.15, 0.28, 6, 0xffc83b, [0, 0.78, 0]),
-          cyl(0.56, 0.86, 4.15, 6, 0x2d2042, [0, 2.95, 0]),
-          cyl(0.92, 0.72, 0.32, 6, 0xffc83b, [0, 5.1, 0]),
-          octa(0.72, used ? 0x4dff9e : 0xff2ec4, [0, 6.05, 0], undefined, [0.85, 1.45, 0.85]),
-          torus(0.92, 0.08, 5, 12, used ? 0x4dff9e : 0xffc83b, [0, 6.05, 0], [Math.PI * 0.5, 0, 0]),
-        ], 'citadel_obsidian', 0.075, { emissiveHex: used ? 0x1fc77e : 0xc91e94, emissiveIntensity: 0.45 });
+          cyl(1.35, 1.6, 0.5, 6, 0x1e162e, [0, 0.25, 0]),
+          cyl(1.05, 1.2, 0.32, 6, 0x2a1f3c, [0, 0.66, 0]),
+          cyl(1.08, 1.08, 0.08, 6, 0xd9a03a, [0, 0.84, 0]),
+          cyl(0.5, 0.82, 4.0, 4, 0x2a2040, [0, 2.88, 0], [0, Math.PI * 0.25, 0]),
+          cyl(0.76, 0.76, 0.12, 4, 0xd9a03a, [0, 2.4, 0], [0, Math.PI * 0.25, 0]),
+          cyl(0.58, 0.58, 0.12, 4, 0xd9a03a, [0, 4.82, 0], [0, Math.PI * 0.25, 0]),
+          cyl(0.78, 0.52, 0.32, 4, 0x1e162e, [0, 5.04, 0], [0, Math.PI * 0.25, 0]),
+          box(0.14, 1.5, 0.62, 0x1e162e, [0.84, 1.5, 0], [0, 0, 0.12]),
+          box(0.14, 1.5, 0.62, 0x1e162e, [-0.84, 1.5, 0], [0, 0, -0.12]),
+          box(0.62, 1.5, 0.14, 0x1e162e, [0, 1.5, 0.84], [-0.12, 0, 0]),
+          box(0.62, 1.5, 0.14, 0x1e162e, [0, 1.5, -0.84], [0.12, 0, 0]),
+          cone(0.08, 0.75, 4, 0xd9a03a, [0.48, 5.5, 0], [0, 0, -0.3]),
+          cone(0.08, 0.75, 4, 0xd9a03a, [-0.48, 5.5, 0], [0, 0, 0.3]),
+          cone(0.08, 0.75, 4, 0xd9a03a, [0, 5.5, 0.48], [0.3, 0, 0]),
+          cone(0.08, 0.75, 4, 0xd9a03a, [0, 5.5, -0.48], [-0.3, 0, 0]),
+        ], 'citadel_obsidian', 0.07, { emissiveHex: used ? 0x0c2a1e : 0x1a0612, emissiveIntensity: 0.2, gloss: 0.4 });
         break;
 
-      case 'DarknessLamp':
-        // Ornate Wrought-Iron Gothic Graveyard Lamp Post (Big Bob Darkness Phase!)
-        pair = makePair([
-          cyl(0.48, 0.64, 0.42, 6, 0x3b4254, [0, 0.21, 0]),
-          cyl(0.14, 0.22, 3.8, 6, 0x222736, [0, 2.2, 0]),
-          // Curved forged iron hanging crook arm
-          box(0.18, 0.18, 1.05, 0x222736, [0, 4.15, 0.44]),
-          box(0.16, 0.42, 0.16, 0x222736, [0, 3.92, 0.92]),
-          // Ornate hexagonal lantern hood & wrought-iron cage
-          cone(0.52, 0.46, 6, 0x1e2230, [0, 3.68, 0.92]),
-          cyl(0.38, 0.32, 0.68, 6, used ? 0xffe45e : 0x3d485c, [0, 3.12, 0.92]),
-          cone(0.32, 0.28, 6, 0x1e2230, [0, 2.66, 0.92], [Math.PI, 0, 0]),
-        ], 'graveyard_iron', 0.058, {
+      case 'DarknessLamp': {
+        // Wrought-iron lantern post: stone foot, ringed post, braced crook arm w/ scroll and an
+        // open-cage lantern (flame mesh sits inside at (0, 3.12, 0.92), see EntityInstancer).
+        const iron = 0x23283a;
+        const ironL = 0x3b4256;
+        const parts: ColoredPartSpec[] = [
+          cyl(0.5, 0.62, 0.35, 6, 0x5a6070, [0, 0.17, 0]),
+          cyl(0.3, 0.38, 0.3, 6, iron, [0, 0.48, 0]),
+          cyl(0.1, 0.14, 3.6, 6, iron, [0, 2.3, 0]),
+          cyl(0.17, 0.17, 0.1, 6, ironL, [0, 1.2, 0]),
+          cyl(0.16, 0.16, 0.1, 6, ironL, [0, 3.0, 0]),
+          cone(0.12, 0.35, 6, ironL, [0, 4.28, 0]),
+          octa(0.09, ironL, [0, 4.52, 0]),
+          box(0.08, 0.08, 0.98, iron, [0, 3.95, 0.45]),
+          box(0.06, 0.06, 0.74, iron, [0, 3.7, 0.275], [-0.738, 0, 0]),
+          torus(0.12, 0.025, 3, 8, iron, [0, 3.82, 0.24], [0, Math.PI * 0.5, 0]),
+          box(0.04, 0.2, 0.04, iron, [0, 3.83, 0.92]),
+          cone(0.36, 0.3, 4, iron, [0, 3.58, 0.92], [0, Math.PI * 0.25, 0]),
+          box(0.5, 0.06, 0.5, ironL, [0, 3.42, 0.92]),
+          box(0.46, 0.06, 0.46, ironL, [0, 2.8, 0.92]),
+          cone(0.1, 0.18, 4, iron, [0, 2.68, 0.92], [Math.PI, Math.PI * 0.25, 0]),
+        ];
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) parts.push(box(0.05, 0.58, 0.05, iron, [sx * 0.21, 3.11, 0.92 + sz * 0.21]));
+        }
+        pair = makePair(parts, 'graveyard_iron', 0.05, {
           emissiveHex: used ? 0xffae19 : 0x181c2b,
-          emissiveIntensity: used ? 0.65 : 0.08,
+          emissiveIntensity: used ? 0.4 : 0.06,
+          gloss: 0.3,
         });
         break;
+      }
     }
 
     this.interactableCache.set(cacheKey, pair);
