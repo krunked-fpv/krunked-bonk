@@ -1251,4 +1251,156 @@ describe('Sprint 5 Fix Wave Regressions (tunneling, rail clearance, kinetic fall
     );
     expect(insideVolume(shortRig.position, tower)).toBe(false);
   });
+
+  it('never grants tornado fall immunity on the tick an updraft merely flips a descent into a rise', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 103589, characterId: 'Roberto', mapId: 'Desert', mapTier: 2 });
+    const terrain = engine.getTerrainSampler();
+    const field = sampleDesertTornadoes(10, 103589, terrain.arenaRadius, terrain);
+    const v = field.tornadoes[0]!;
+    // Dead centre of the eye: full-strength updraft for this tick
+    const strength = Math.min(1.25, Math.max(0, v.intensity));
+    const dvY = v.updraftStrength * strength * FIXED_DT;
+    expect(strength).toBeGreaterThan(0.22);
+    expect(dvY).toBeGreaterThan(0.02);
+
+    // Already descending (vel.y < 0) but slowly enough that one updraft tick reverses it
+    state.player.pos = { x: v.pos.x, y: v.pos.y + 2.0, z: v.pos.z };
+    state.player.vel = { x: 0, y: -dvY * 0.5, z: 0 };
+    state.player.grounded = false;
+    state.player.peakFallSpeed = 24;
+    state.player.launchedByJumpPad = false;
+    applyWindField(state.player, field, FIXED_DT);
+    expect(state.player.vel.y).toBeGreaterThan(0);
+    expect(state.player.launchedByJumpPad).toBe(false);
+    // Braked fall speed is clamped at zero, never negative
+    expect(state.player.peakFallSpeed).toBeGreaterThanOrEqual(0);
+
+    // A genuine lift (not descending at tick start, accelerated upward) still earns the safe landing
+    applyWindField(state.player, field, FIXED_DT);
+    expect(state.player.launchedByJumpPad).toBe(true);
+    expect(state.player.peakFallSpeed).toBeLessThanOrEqual(8.0);
+  });
+
+  it('consumes updraft/pad fall immunity on descending steep-slope contact so it never leaks into a later fall', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 4471, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    const steep = createFlatTestTerrain({ arenaRadius: 200, heightFn: (x) => -3.0 * x });
+    const flat = createFlatTestTerrain({ arenaRadius: 200 });
+    const p = state.player;
+
+    // Updraft-launched player comes down onto an unwalkable cliff face
+    p.pos = { x: 4, y: steep.sample(4, 0).height - 0.02, z: 0 };
+    p.vel = { x: 0, y: -2.0, z: 0 };
+    p.grounded = false;
+    p.isSliding = false;
+    p.railId = null;
+    p.peakFallSpeed = 30;
+    p.launchedByJumpPad = true;
+    state.tick += 1;
+    stepPlayerPhysics(state, createEmptyInputFrame(), steep, []);
+    expect(p.grounded).toBe(false);
+    expect(p.launchedByJumpPad).toBe(false);
+    // The protected arc's accrued fall speed is consumed with the immunity
+    expect(p.peakFallSpeed).toBeLessThan(FALL_DAMAGE_SPEED_THRESHOLD);
+
+    // A later, unrelated hard fall onto walkable ground takes honest fall damage
+    p.pos = { x: 0, y: 0.4, z: 0 };
+    p.vel = { x: 0, y: -30, z: 0 };
+    p.peakFallSpeed = 30;
+    const hpBefore = p.hp;
+    state.tick += 1;
+    const evs: SimEvent[] = [];
+    stepPlayerPhysics(state, createEmptyInputFrame(), flat, evs);
+    expect(evs.some((e) => e.type === 'player_fall_damage')).toBe(true);
+    expect(p.hp).toBeLessThan(hpBefore);
+  });
+
+  it('keeps the 3rd-person camera out of every tower/pillar/wall shell when the pivot hugs or enters the volume', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 912, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    const player = state.player;
+    player.vel = { x: 0, y: 0, z: 0 };
+    const flat = createFlatTestTerrain({ arenaRadius: 160 });
+
+    const tower: CameraObstacleVolume = { x: 0, y: 0, z: 0, radius: 4.55, height: 14.3 };
+    const pillar: CameraObstacleVolume = { x: 10, y: 0, z: 0, radius: 1.0, height: 4.4 };
+    const wall: CameraObstacleVolume = {
+      x: -9,
+      y: 0,
+      z: 0,
+      radius: Math.hypot(6.15, 1.55),
+      height: 7.3,
+      halfX: 6.15,
+      halfZ: 1.55,
+      cosNegY: 1,
+      sinNegY: 0,
+    };
+    const rotY = 0.7;
+    const rotatedWall: CameraObstacleVolume = {
+      x: 0,
+      y: 0,
+      z: 13,
+      radius: Math.hypot(6.15, 1.55),
+      height: 7.3,
+      halfX: 6.15,
+      halfZ: 1.55,
+      cosNegY: Math.cos(rotY),
+      sinNegY: -Math.sin(rotY),
+    };
+    const obstacles = [tower, pillar, wall, rotatedWall];
+    // Eye must stay >= 0.2 m clear of every shell: near plane (0.15 m) + ink outline hull (<= 0.06 m)
+    const CLEARANCE = 0.2;
+    const insideShell = (c: Vec3, o: CameraObstacleVolume, pad = CLEARANCE) => {
+      if (c.y < o.y - pad || c.y > o.y + o.height + pad) return false;
+      const dx = c.x - o.x;
+      const dz = c.z - o.z;
+      if (dx * dx + dz * dz > (o.radius + pad) * (o.radius + pad)) return false;
+      if (o.halfX !== undefined && o.halfZ !== undefined && o.cosNegY !== undefined && o.sinNegY !== undefined) {
+        const lx = dx * o.cosNegY + dz * o.sinNegY;
+        const lz = -dx * o.sinNegY + dz * o.cosNegY;
+        return Math.abs(lx) <= o.halfX + pad && Math.abs(lz) <= o.halfZ + pad;
+      }
+      return true;
+    };
+
+    let checked = 0;
+    // Sweep the pivot across, around and just outside every shell (incl. backed against the walls)
+    for (let px = -16; px <= 12; px += 0.7) {
+      for (let pz = -5.5; pz <= 17.5; pz += 0.9) {
+        player.pos = { x: px, y: 0, z: pz };
+        for (let yaw = 0; yaw < Math.PI * 2; yaw += Math.PI / 4) {
+          for (const pitch of [-1.3, -0.4, 0, 0.6, 1.3]) {
+            for (const trauma of [0, 0.9]) {
+              const rig = computeCameraRig(player, player, 1.0, DEFAULT_RENDER_SETTINGS, flat, trauma, 1.234, {
+                liveYaw: yaw,
+                livePitch: pitch,
+                cameraObstacles: obstacles,
+              });
+              checked++;
+              expect(Number.isFinite(rig.position.x + rig.position.y + rig.position.z)).toBe(true);
+              for (const o of obstacles) {
+                if (insideShell(rig.position, o)) {
+                  throw new Error(
+                    `camera inside shell at pivot (${px.toFixed(2)}, ${pz.toFixed(2)}) yaw=${yaw.toFixed(2)} pitch=${pitch} trauma=${trauma}`,
+                  );
+                }
+              }
+              expect(rig.position.y).toBeGreaterThanOrEqual(0.48 - 1e-6);
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(10000);
+
+    // Backed flush against the wall's +Z face looking away from it (the reported 0.55 m clamp case)
+    player.pos = { x: -9, y: 0, z: 1.65 };
+    const flushRig = computeCameraRig(player, player, 1.0, DEFAULT_RENDER_SETTINGS, flat, 0, 0, {
+      liveYaw: Math.PI,
+      livePitch: 0,
+      cameraObstacles: obstacles,
+    });
+    expect(insideShell(flushRig.position, wall)).toBe(false);
+  });
 });

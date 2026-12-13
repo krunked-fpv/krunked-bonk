@@ -803,7 +803,10 @@ export class HudOverlay {
     if (slotCount !== this.lastLoadoutSlotCount) {
       this.lastLoadoutSlotCount = slotCount;
       // Mobile CSS sizes slots from this count so the whole loadout stays on one row
-      this.weaponTray?.parentElement?.style.setProperty('--kb-slot-count', String(slotCount));
+      const loadoutEl = this.weaponTray?.parentElement;
+      loadoutEl?.style.setProperty('--kb-slot-count', String(slotCount));
+      // >8 slots (FinalBoss 8 weapons + 4 tomes) switches compact mobile slots to dense styling
+      loadoutEl?.classList.toggle('is-dense', slotCount > MAX_WEAPON_SLOTS + MAX_TOME_SLOTS);
     }
     this.updateWeaponTray(state, catalog, maxWeapons);
     this.updateTomeTray(state, catalog, maxTomes);

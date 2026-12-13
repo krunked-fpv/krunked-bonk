@@ -1262,6 +1262,8 @@ export class GameApp {
 
   private syncInputAndAudioForPhase(): void {
     const phase = this.sim.getState().phase;
+    // Modal open hook: start the draft input grace window the instant a Level-Up/encounter opens
+    this.input.notifyPhase(phase);
     const isPlaying = phase === 'playing';
     this.input.setPointerLockAllowed(isPlaying && !this.debugDrawerOpen);
     if ((!isPlaying || this.debugDrawerOpen) && this.input.isPointerLocked()) {

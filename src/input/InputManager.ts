@@ -82,6 +82,17 @@ export class InputManager implements IInputManager {
     this.pendingUiActions = [];
   }
 
+  /**
+   * Modal open hook (call right after any phase change). When a Level-Up / encounter draft modal
+   * opens, keyboard input enters its grace window and any UI nav actions queued from before the
+   * modal existed are dropped so they can never move focus or confirm a card on frame 1.
+   */
+  public notifyPhase(phase: GamePhase): void {
+    if (this.kbMouse.notifyPhase(phase)) {
+      this.pendingUiActions = [];
+    }
+  }
+
   public pollFrame(dtSec: number, phase: GamePhase): InputFrame {
     // Release pointer lock automatically whenever leaving active gameplay
     if (phase !== 'playing' && this.kbMouse.isPointerLocked()) {

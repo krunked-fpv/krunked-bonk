@@ -3783,6 +3783,39 @@ body.kb-touch-active .kb-hud-items {
     font-size: 7.5px;
   }
 
+  /* Dense loadout (>8 slots, e.g. FinalBoss 8 weapons + 4 tomes): slots shrink to ~20px to stay on
+     the single y 44..76 row, so the icon fills the slot and the level tag becomes a tiny corner badge
+     instead of covering the icon. */
+  .kb-hud-loadout.is-dense .kb-slot-box {
+    border-width: 1px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .kb-hud-loadout.is-dense .kb-slot-icon {
+    margin-top: 0;
+  }
+
+  .kb-hud-loadout.is-dense .kb-slot-icon svg {
+    width: calc(var(--kb-slot-size, 32px) * 0.74);
+    height: calc(var(--kb-slot-size, 32px) * 0.74);
+  }
+
+  .kb-hud-loadout.is-dense .kb-slot-lvl {
+    top: auto;
+    bottom: 0;
+    right: 0;
+    padding: 0 1px;
+    border: 0;
+    border-radius: 2px 0 0 0;
+    font-size: 6px;
+    line-height: 1.1;
+  }
+
+  .kb-hud-loadout.is-dense .kb-slot-stolen-tag {
+    font-size: 5.5px;
+  }
+
   /* Row 3 (y 82..104): counters (left) + MAP/CAM/PAUSE icon pills (right of counters) */
   .kb-hud-top-right {
     top: 82px;

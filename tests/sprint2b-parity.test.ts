@@ -613,6 +613,101 @@ describe('Sprint 2B Deliverables 5 & 6: Keybinds, F9 Click-Bleed Guard & HUD Wea
     driver.detach();
   });
 
+  it('starts the draft grace at the modal-open hook and suppresses nav/confirm auto-repeat inside drafts', () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const addListener = (type: string, fn: (ev: unknown) => void) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    };
+    const removeListener = (type: string, fn: (ev: unknown) => void) => {
+      listeners.get(type)?.delete(fn);
+    };
+    const emit = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn({ preventDefault: () => {}, ...ev });
+      }
+    };
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { addEventListener: addListener, removeEventListener: removeListener },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { addEventListener: addListener, removeEventListener: removeListener, pointerLockElement: null },
+    });
+
+    let clock = 5000;
+    const driver = new KeyboardMouseDriver(() => clock);
+    driver.attach({ addEventListener: addListener, removeEventListener: removeListener } as unknown as HTMLElement);
+    driver.poll(0.02, 'playing');
+
+    // The sim opens Level-Up mid-frame; the GameApp phase hook fires before the next poll
+    expect(driver.notifyPhase('level_up')).toBe(true);
+    expect(driver.notifyPhase('level_up')).toBe(false); // idempotent
+
+    // Frame-1 Space / D / Digit presses land BEFORE any poll: all inside the grace window
+    clock += 16;
+    emit('keydown', { code: 'Space', repeat: false });
+    emit('keydown', { code: 'KeyD', repeat: false });
+    emit('keydown', { code: 'Digit1', repeat: false });
+    let res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual([]);
+    expect(res.draftChoiceIndex).toBeNull();
+    expect(res.jump).toBe(false);
+    emit('keyup', { code: 'Space' });
+    emit('keyup', { code: 'KeyD' });
+    emit('keyup', { code: 'Digit1' });
+
+    // Grace boundary: still blocked 1 ms before, accepted from the boundary on
+    clock = 5000 + DRAFT_INPUT_GRACE_MS - 1;
+    emit('keydown', { code: 'KeyD', repeat: false });
+    emit('keyup', { code: 'KeyD' });
+    expect(driver.poll(0.02, 'level_up').uiActions).toEqual([]);
+    clock = 5000 + DRAFT_INPUT_GRACE_MS;
+
+    // After grace: one physical D press = one focus step; held auto-repeat never sweeps the cards
+    emit('keydown', { code: 'KeyD', repeat: false });
+    emit('keydown', { code: 'KeyD', repeat: true });
+    emit('keydown', { code: 'KeyD', repeat: true });
+    emit('keydown', { code: 'ArrowRight', repeat: false });
+    emit('keydown', { code: 'ArrowRight', repeat: true });
+    res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual(['right', 'right']);
+    emit('keyup', { code: 'KeyD' });
+    emit('keyup', { code: 'ArrowRight' });
+
+    // Confirm auto-repeat is ignored too: one Enter press confirms exactly once
+    emit('keydown', { code: 'Enter', repeat: false });
+    emit('keydown', { code: 'Enter', repeat: true });
+    res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual(['confirm']);
+    emit('keyup', { code: 'Enter' });
+
+    // Encounter modals (chest) get the same fresh grace after returning to gameplay
+    driver.poll(0.02, 'playing');
+    emit('keydown', { code: 'Space', repeat: false }); // jumping when the chest opens
+    expect(driver.notifyPhase('chest_open')).toBe(true);
+    emit('keydown', { code: 'Space', repeat: true });
+    emit('keydown', { code: 'Enter', repeat: false });
+    res = driver.poll(0.02, 'chest_open');
+    expect(res.uiActions).toEqual([]);
+
+    // Outside drafts (e.g. settings sliders), directional auto-repeat still scrubs
+    emit('keyup', { code: 'Space' });
+    emit('keyup', { code: 'Enter' });
+    driver.poll(0.02, 'settings');
+    emit('keydown', { code: 'ArrowLeft', repeat: false });
+    emit('keydown', { code: 'ArrowLeft', repeat: true });
+    res = driver.poll(0.02, 'settings');
+    expect(res.uiActions).toEqual(['left', 'left']);
+
+    driver.detach();
+  });
+
   it('resolves stolen weapon lock badges to 1-based pylon index (P#1..P#11), never raw entity ID (P#70)', () => {
     const engine = createSimEngine();
     const state = engine.initRun({ seed: 5501, characterId: 'Fox', mapId: 'FinalBossMap', mapTier: 1 });

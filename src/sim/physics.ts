@@ -401,26 +401,31 @@ export function applyWindField(
 
     // Upward suction & aerial launch
     const dvY = v.updraftStrength * strength * dt;
+    // Vertical velocity on entering this vortex tick (grounded players count as 0, i.e. not falling).
+    const entryVy = player.grounded ? Math.max(0, player.vel.y) : player.vel.y;
     if (player.grounded && strength > 0.22) {
       player.grounded = false;
       player.coyoteTimer = 0;
       player.vel.y = Math.max(player.vel.y, 4.8 * strength);
     }
     const nextVy = Math.min(26.0, player.vel.y + dvY);
-    // Only a genuine upward launch (the vortex actually carries the player upward) earns the
-    // pad-style safe landing. A player who keeps descending through the funnel is not exempt.
-    const liftedByVortex = nextVy > 0;
+    // Only a genuine upward launch earns the pad-style safe landing: the player must NOT already be
+    // descending when this tick starts (entryVy >= 0) AND the vortex must actually accelerate them
+    // upward this tick. A player falling into / through the funnel is never exempt, even on the
+    // tick the updraft flips their fall into a rise (they must be carried up for real first).
+    const liftedByVortex = entryVy >= 0 && nextVy > 0 && nextVy > entryVy;
     updraftDeltaVy += Math.max(0, nextVy - player.vel.y);
     player.vel.y = nextVy;
-    // Cushion fall speed & grant safe kinetic landing after tornado updraft launch
     if (liftedByVortex) {
+      // Cushion fall speed & grant safe kinetic landing after a real tornado updraft launch
       player.peakFallSpeed = Math.min(player.peakFallSpeed, 8.0);
       if (strength > 0.22) {
         player.launchedByJumpPad = true;
       }
-    } else {
-      // Still descending: like gliding, only the honestly braked fall speed carries forward.
-      player.peakFallSpeed = Math.min(player.peakFallSpeed, -nextVy);
+    } else if (entryVy < 0) {
+      // Descending through the funnel: like gliding, only the honestly braked fall speed carries
+      // forward (never negative), and no immunity is granted.
+      player.peakFallSpeed = Math.min(player.peakFallSpeed, Math.max(0, -nextVy));
     }
 
     // Tangential swirl + core outward knockback fling
@@ -1453,6 +1458,13 @@ export function stepPlayerPhysics(
         // Steep unwalkable cliff face: prevent underground clipping and slide out along normal
         if (player.pos.y < postSample.height) {
           player.pos.y = postSample.height;
+        }
+        // Descending ground contact ends any pad/updraft launch: the arc it protected is over, so
+        // the immunity is consumed here (fall speed accrued under it is dropped to the current
+        // descent) and can never leak into a later, unrelated fall off this slope.
+        if (player.launchedByJumpPad) {
+          player.peakFallSpeed = Math.min(player.peakFallSpeed, Math.max(0, -player.vel.y));
+          player.launchedByJumpPad = false;
         }
         const n = postSample.normal;
         const vDotN = player.vel.x * n.x + player.vel.y * n.y + player.vel.z * n.z;

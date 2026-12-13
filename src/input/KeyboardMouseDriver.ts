@@ -223,24 +223,41 @@ export class KeyboardMouseDriver {
     this.target = null;
   }
 
-  public poll(_dtSec: number, phase: GamePhase, clearSimEdges = true): KeyboardMousePollResult {
+  /**
+   * Modal open hook: call as soon as the game phase changes (GameApp does this right after the sim
+   * step that opened the modal, before the next keydown can be dispatched). When a draft modal
+   * (Level-Up / chest / merchant / microwave) opens from a non-draft phase, this starts the
+   * DRAFT_INPUT_GRACE_MS window, quarantines every key still held from combat (so held `D` / `Space`
+   * and their auto-repeats are ignored until released) and flushes latched draft/nav edges.
+   * Idempotent; `poll()` calls it too. Returns true when a draft modal just opened.
+   */
+  public notifyPhase(phase: GamePhase): boolean {
     const prevPhase = this.currentPhase;
     this.currentPhase = phase;
 
     if (DRAFT_PHASES.has(phase) && !DRAFT_PHASES.has(prevPhase)) {
-      // Draft modal just opened: start the input grace window and quarantine held keys
       this.draftOpenedAtMs = this.nowMs();
       this.draftCarriedKeys.clear();
       for (const code of this.keysDown) this.draftCarriedKeys.add(code);
+      this.jumpPressed = false;
+      this.interactPressed = false;
+      this.activeSkillPressed = false;
       this.draftChoiceIndex = null;
       this.rerollPressed = false;
       this.banishPressed = false;
       this.skipPressed = false;
       this.uiActions = [];
-    } else if (!DRAFT_PHASES.has(phase)) {
+      return true;
+    }
+    if (!DRAFT_PHASES.has(phase)) {
       this.draftOpenedAtMs = -Infinity;
       this.draftCarriedKeys.clear();
     }
+    return false;
+  }
+
+  public poll(_dtSec: number, phase: GamePhase, clearSimEdges = true): KeyboardMousePollResult {
+    this.notifyPhase(phase);
 
     if (phase !== 'playing') {
       this.jumpPressed = false;
@@ -522,12 +539,15 @@ export class KeyboardMouseDriver {
 
     // Draft input grace: ignore keys carried over from gameplay (incl. auto-repeat) until they are
     // released, and ignore any fresh nav/commit press during the first DRAFT_INPUT_GRACE_MS.
+    // Inside a draft modal, OS auto-repeat never moves focus or confirms: one physical press = one
+    // step, so a held key can't sweep across the cards.
     if (DRAFT_PHASES.has(this.currentPhase)) {
       if (this.draftCarriedKeys.has(code)) return;
       if (this.nowMs() - this.draftOpenedAtMs < DRAFT_INPUT_GRACE_MS) return;
+      if (isRepeat) return;
     }
 
-    // Directional keys allow keyboard auto-repeat for smooth scrolling/slider scrubbing
+    // Outside draft modals, directional keys allow auto-repeat for smooth scrolling/slider scrubbing
     if (code === 'ArrowUp' || code === 'KeyW') {
       this.uiActions.push('up');
       return;

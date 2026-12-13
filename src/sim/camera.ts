@@ -102,6 +102,8 @@ const MIN_TERRAIN_CLEARANCE = 0.72;
 const SHOULDER_TERRAIN_CLEARANCE = 0.48;
 const CAMERA_SHOULDER_HALF_WIDTH = 0.55;
 const OBSTACLE_PAD = 0.55;
+/** Minimum clearance kept between the final camera eye and any prop shell (covers outline hull + near plane). */
+const CAMERA_SHELL_GUARD_PAD = 0.25;
 const MIN_3RD_PULL_DISTANCE = 1.15;
 const MIN_3RD_TIGHT_DISTANCE = 0.55;
 const MAX_3RD_BASE_DISTANCE = 24.0;
@@ -218,6 +220,61 @@ function resolveContainingObstacleExit(
     exitDist = Math.max(exitDist, hi);
   }
   return exitDist;
+}
+
+/**
+ * Minimum-displacement push of a point out of a padded obstacle volume: horizontally out through
+ * the nearest side (cylinder radius or oriented-box face) or vertically over the roof, whichever
+ * is shorter. Pure & deterministic.
+ */
+function pushOutOfObstacle(
+  sx: number,
+  sy: number,
+  sz: number,
+  o: Readonly<CameraObstacleVolume>,
+  pad: number,
+): Vec3 {
+  const roofDy = o.y + o.height + pad - sy;
+  const dx = sx - o.x;
+  const dz = sz - o.z;
+  let hx = sx;
+  let hz = sz;
+  let horizDist: number;
+  if (
+    o.halfX !== undefined &&
+    o.halfZ !== undefined &&
+    o.cosNegY !== undefined &&
+    o.sinNegY !== undefined
+  ) {
+    const lx = dx * o.cosNegY + dz * o.sinNegY;
+    const lz = -dx * o.sinNegY + dz * o.cosNegY;
+    const penX = o.halfX + pad - Math.abs(lx);
+    const penZ = o.halfZ + pad - Math.abs(lz);
+    let nlx = lx;
+    let nlz = lz;
+    if (penX <= penZ) {
+      nlx = (lx >= 0 ? 1 : -1) * (o.halfX + pad);
+      horizDist = penX;
+    } else {
+      nlz = (lz >= 0 ? 1 : -1) * (o.halfZ + pad);
+      horizDist = penZ;
+    }
+    // Back to world space (inverse of the local transform above)
+    hx = o.x + nlx * o.cosNegY - nlz * o.sinNegY;
+    hz = o.z + nlx * o.sinNegY + nlz * o.cosNegY;
+  } else {
+    const d = Math.hypot(dx, dz);
+    const target = o.radius + pad;
+    const ux = d > 1e-6 ? dx / d : 1;
+    const uz = d > 1e-6 ? dz / d : 0;
+    hx = o.x + ux * target;
+    hz = o.z + uz * target;
+    horizDist = target - d;
+  }
+  if (roofDy <= horizDist) {
+    return { x: sx, y: sy + roofDy, z: sz };
+  }
+  return { x: hx, y: sy, z: hz };
 }
 
 function isCameraSampleObstructed(
@@ -560,7 +617,28 @@ export function computeCameraRig(
           }
         }
         hitObstacleOrTerrain = true;
-        actualDistance = Math.max(MIN_3RD_TIGHT_DISTANCE, lo);
+        // The tight comfort minimum must never shove the camera back into a prop shell that sits
+        // right behind the pivot (player backed against a tower/wall): fall back to the refined
+        // clear distance `lo` instead, which is outside every non-containing volume by construction.
+        let tightDist = Math.max(MIN_3RD_TIGHT_DISTANCE, lo);
+        if (
+          tightDist > lo &&
+          obstacles &&
+          obstacles.length > 0 &&
+          pointHitsAnyCameraObstacle(
+            pivotX + backX * tightDist,
+            pivotY + backY * tightDist,
+            pivotZ + backZ * tightDist,
+            pivotX,
+            pivotY,
+            pivotZ,
+            obstacles,
+            CAMERA_SHELL_GUARD_PAD,
+          )
+        ) {
+          tightDist = lo;
+        }
+        actualDistance = tightDist;
         break;
       }
     }
@@ -660,6 +738,58 @@ export function computeCameraRig(
     const minY = Math.max(centerH, leftH, rightH);
     if (camY < minY) {
       camY = minY;
+    }
+  }
+
+  // Final shell invariant: the camera eye may NEVER end inside a tower/pillar/wall volume (hollow
+  // BackSide outline shells black out the viewport from inside). Whatever moved it there (terrain
+  // floor raise, recovery smoothing, a pivot hugging a shell), resolve per containing volume:
+  // pull toward the pivot when the pivot is outside that volume, otherwise lift above its roof.
+  if (obstacles && obstacles.length > 0) {
+    for (let iter = 0; iter < 4; iter++) {
+      let moved = false;
+      for (let i = 0; i < obstacles.length; i++) {
+        const o = obstacles[i]!;
+        if (!pointHitsObstacle(camX, camY, camZ, o, CAMERA_SHELL_GUARD_PAD)) continue;
+        if (!pointHitsObstacle(pivotX, pivotY, pivotZ, o, 0)) {
+          // Convex volume + outside pivot: points on [pivot, cam] inside `o` form one interval
+          // ending at the camera, so a bisection finds the last clear point before it (at worst the
+          // pivot itself, which is outside the shell core).
+          let lo = 0;
+          let hi = 1;
+          for (let r = 0; r < 12; r++) {
+            const mid = (lo + hi) * 0.5;
+            if (
+              pointHitsObstacle(
+                pivotX + (camX - pivotX) * mid,
+                pivotY + (camY - pivotY) * mid,
+                pivotZ + (camZ - pivotZ) * mid,
+                o,
+                CAMERA_SHELL_GUARD_PAD,
+              )
+            ) {
+              hi = mid;
+            } else {
+              lo = mid;
+            }
+          }
+          camX = pivotX + (camX - pivotX) * lo;
+          camY = pivotY + (camY - pivotY) * lo;
+          camZ = pivotZ + (camZ - pivotZ) * lo;
+          if (pointHitsObstacle(camX, camY, camZ, o, CAMERA_SHELL_GUARD_PAD)) {
+            // Pivot itself grazes the shell (inside the guard band): nudge the eye the minimum
+            // distance out of the padded volume so the near plane never cuts the outline hull.
+            const pushed = pushOutOfObstacle(camX, camY, camZ, o, CAMERA_SHELL_GUARD_PAD + 1e-3);
+            camX = pushed.x;
+            camY = pushed.y;
+            camZ = pushed.z;
+          }
+        } else {
+          camY = o.y + o.height + CAMERA_SHELL_GUARD_PAD + 1e-3;
+        }
+        moved = true;
+      }
+      if (!moved) break;
     }
   }
 
