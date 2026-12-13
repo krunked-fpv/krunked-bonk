@@ -24,6 +24,28 @@ import {
   type Vec3,
 } from '../contracts/index';
 
+/**
+ * Solid world-space prop obstacle volume (cylinder or yaw-oriented box) for 3rd-person
+ * camera spring-arm collision so the camera never clips inside towers, walls, piers, or boulders.
+ */
+export interface CameraObstacleVolume {
+  x: number;
+  y: number;
+  z: number;
+  /** Horizontal bounding radius (exact radius for cylinders; bounding circle radius for boxes) */
+  radius: number;
+  /** Vertical extent above base `y` */
+  height: number;
+  /** Optional oriented-box half-width along local X */
+  halfX?: number;
+  /** Optional oriented-box half-depth along local Z */
+  halfZ?: number;
+  /** Precomputed cos(-rotY) for zero-trig rotated box test */
+  cosNegY?: number;
+  /** Precomputed sin(-rotY) for zero-trig rotated box test */
+  sinNegY?: number;
+}
+
 export interface CameraRigOptions {
   /** Blind challenge mode: applies claustrophobic FOV squeeze (-8 deg) & dense fog hint */
   blindChallenge?: boolean;
@@ -45,6 +67,8 @@ export interface CameraRigOptions {
   livePitch?: number;
   /** Previous 3rd-person camera distance (meters) for smooth outward recovery after terrain pull-in */
   prevActualDistance?: number;
+  /** Optional static solid prop obstacles (towers, walls, piers, boulders) to keep 3rd-person camera outside */
+  cameraObstacles?: readonly CameraObstacleVolume[];
 }
 
 export interface CameraRig {
@@ -74,8 +98,12 @@ export interface MilkShakeState {
   decayRate: number;
 }
 
-const MIN_TERRAIN_CLEARANCE = 0.65;
-const MIN_3RD_PULL_DISTANCE = 1.8;
+const MIN_TERRAIN_CLEARANCE = 0.72;
+const SHOULDER_TERRAIN_CLEARANCE = 0.48;
+const CAMERA_SHOULDER_HALF_WIDTH = 0.55;
+const OBSTACLE_PAD = 0.55;
+const MIN_3RD_PULL_DISTANCE = 1.15;
+const MIN_3RD_TIGHT_DISTANCE = 0.55;
 const MAX_3RD_BASE_DISTANCE = 24.0;
 const MAX_3RD_BOSS_DISTANCE = 28.5;
 const DEFAULT_BOSS_PULLBACK_DIST = 4.5;
@@ -86,12 +114,101 @@ const BLIND_CHALLENGE_VISIBILITY_RADIUS = 16.0;
 const DARKNESS_FOV_DELTA_DEG = -5.0;
 const DARKNESS_FOG_MULT = 2.8;
 const DARKNESS_VISIBILITY_RADIUS = 28.0;
-const RAYMARCH_STEPS = 12;
-const RAYMARCH_REFINE_STEPS = 4;
+const RAYMARCH_STEPS = 18;
+const RAYMARCH_REFINE_STEPS = 5;
 const CAM_DIST_RECOVER_RATE = 7.5;
 const SPEED_FOV_START = 11.5;
 const SPEED_FOV_FULL = 28.0;
 const SPEED_FOV_MAX_KICK_DEG = 12.0;
+
+function pointHitsObstacle(
+  sx: number,
+  sy: number,
+  sz: number,
+  o: Readonly<CameraObstacleVolume>,
+  pad: number,
+): boolean {
+  if (sy < o.y - pad || sy > o.y + o.height + pad) {
+    return false;
+  }
+  const dx = sx - o.x;
+  const dz = sz - o.z;
+  const maxR = o.radius + pad;
+  if (dx * dx + dz * dz > maxR * maxR) {
+    return false;
+  }
+  if (
+    o.halfX !== undefined &&
+    o.halfZ !== undefined &&
+    o.cosNegY !== undefined &&
+    o.sinNegY !== undefined
+  ) {
+    // Inverse of Three.js Y-rotation (x' = lx*cosY + lz*sinY, z' = -lx*sinY + lz*cosY)
+    // using cosNegY = cos(-rotY) = cosY and sinNegY = sin(-rotY) = -sinY
+    const lx = dx * o.cosNegY + dz * o.sinNegY;
+    const lz = -dx * o.sinNegY + dz * o.cosNegY;
+    return Math.abs(lx) <= o.halfX + pad && Math.abs(lz) <= o.halfZ + pad;
+  }
+  return true;
+}
+
+function pointHitsAnyCameraObstacle(
+  sx: number,
+  sy: number,
+  sz: number,
+  pivotX: number,
+  pivotY: number,
+  pivotZ: number,
+  obstacles: readonly CameraObstacleVolume[],
+  pad: number,
+): boolean {
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i]!;
+    if (!pointHitsObstacle(sx, sy, sz, o, pad)) continue;
+    // If the player's own pivot is already inside a decorative obstacle, skip it only when checking
+    // far outside; otherwise keep pulling forward to avoid entering BackSide ink shells.
+    if (pointHitsObstacle(pivotX, pivotY, pivotZ, o, 0)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isCameraSampleObstructed(
+  sx: number,
+  sy: number,
+  sz: number,
+  pivotX: number,
+  pivotY: number,
+  pivotZ: number,
+  rightX: number,
+  rightZ: number,
+  terrain: ITerrainSampler | null,
+  obstacles: readonly CameraObstacleVolume[] | undefined,
+): boolean {
+  if (terrain !== null) {
+    const center = terrain.sample(sx, sz);
+    if (sy < center.height + MIN_TERRAIN_CLEARANCE) {
+      return true;
+    }
+    // Check lateral near-plane shoulders so adjacent cliffs never slice across the wide-FOV viewport
+    const leftH = terrain.sample(sx - rightX * CAMERA_SHOULDER_HALF_WIDTH, sz - rightZ * CAMERA_SHOULDER_HALF_WIDTH).height;
+    if (sy < leftH + SHOULDER_TERRAIN_CLEARANCE) {
+      return true;
+    }
+    const rightH = terrain.sample(sx + rightX * CAMERA_SHOULDER_HALF_WIDTH, sz + rightZ * CAMERA_SHOULDER_HALF_WIDTH).height;
+    if (sy < rightH + SHOULDER_TERRAIN_CLEARANCE) {
+      return true;
+    }
+  }
+  if (obstacles && obstacles.length > 0) {
+    if (pointHitsAnyCameraObstacle(sx, sy, sz, pivotX, pivotY, pivotZ, obstacles, OBSTACLE_PAD)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -347,16 +464,30 @@ export function computeCameraRig(
   const backY = -forward.y;
   const backZ = -forward.z;
 
+  const obstacles = options?.cameraObstacles;
   let actualDistance = desiredDist;
-  if (terrain !== null) {
+  let hitObstacleOrTerrain = false;
+  if (terrain !== null || (obstacles && obstacles.length > 0)) {
     for (let step = 1; step <= RAYMARCH_STEPS; step++) {
       const dist = (desiredDist * step) / RAYMARCH_STEPS;
       const sx = pivotX + backX * dist;
       const sy = pivotY + backY * dist;
       const sz = pivotZ + backZ * dist;
-      const sample = terrain.sample(sx, sz);
 
-      if (sy < sample.height + MIN_TERRAIN_CLEARANCE) {
+      if (
+        isCameraSampleObstructed(
+          sx,
+          sy,
+          sz,
+          pivotX,
+          pivotY,
+          pivotZ,
+          right.x,
+          right.z,
+          terrain,
+          obstacles,
+        )
+      ) {
         let lo = (desiredDist * (step - 1)) / RAYMARCH_STEPS;
         let hi = dist;
         for (let r = 0; r < RAYMARCH_REFINE_STEPS; r++) {
@@ -364,20 +495,38 @@ export function computeCameraRig(
           const mx = pivotX + backX * mid;
           const my = pivotY + backY * mid;
           const mz = pivotZ + backZ * mid;
-          const midSample = terrain.sample(mx, mz);
-          if (my < midSample.height + MIN_TERRAIN_CLEARANCE) {
+          if (
+            isCameraSampleObstructed(
+              mx,
+              my,
+              mz,
+              pivotX,
+              pivotY,
+              pivotZ,
+              right.x,
+              right.z,
+              terrain,
+              obstacles,
+            )
+          ) {
             hi = mid;
           } else {
             lo = mid;
           }
         }
-        actualDistance = Math.max(MIN_3RD_PULL_DISTANCE, lo);
+        hitObstacleOrTerrain = true;
+        actualDistance = Math.max(MIN_3RD_TIGHT_DISTANCE, lo);
         break;
       }
     }
   }
 
-  // Smooth outward camera distance recovery after terrain pull-in (instant pull-in when obstructed)
+  // Keep a comfortable minimum orbit distance unless a solid obstacle/cliff is directly behind the hero
+  if (!hitObstacleOrTerrain) {
+    actualDistance = Math.max(MIN_3RD_PULL_DISTANCE, actualDistance);
+  }
+
+  // Smooth outward camera distance recovery after pull-in (instant pull-in when obstructed)
   if (
     options?.prevActualDistance !== undefined &&
     Number.isFinite(options.prevActualDistance) &&
@@ -394,10 +543,27 @@ export function computeCameraRig(
   let camY = pivotY + backY * actualDistance + shakeOffset.y;
   let camZ = pivotZ + backZ * actualDistance + shakeOffset.z;
 
-  // Hard floor guarantee: camera NEVER clips underground even after shake or steep cliff lookup
+  // Hard obstacle guard after shake: never push camera back into an obstacle shell
+  if (
+    obstacles &&
+    obstacles.length > 0 &&
+    pointHitsAnyCameraObstacle(camX, camY, camZ, pivotX, pivotY, pivotZ, obstacles, 0.25)
+  ) {
+    camX = pivotX + backX * actualDistance;
+    camY = pivotY + backY * actualDistance;
+    camZ = pivotZ + backZ * actualDistance;
+  }
+
+  // Hard floor guarantee across center + near-plane shoulders: camera NEVER clips underground
   if (terrain !== null) {
-    const finalGround = terrain.sample(camX, camZ);
-    const minY = finalGround.height + MIN_TERRAIN_CLEARANCE;
+    const centerH = terrain.sample(camX, camZ).height + MIN_TERRAIN_CLEARANCE;
+    const leftH =
+      terrain.sample(camX - right.x * CAMERA_SHOULDER_HALF_WIDTH, camZ - right.z * CAMERA_SHOULDER_HALF_WIDTH)
+        .height + SHOULDER_TERRAIN_CLEARANCE;
+    const rightH =
+      terrain.sample(camX + right.x * CAMERA_SHOULDER_HALF_WIDTH, camZ + right.z * CAMERA_SHOULDER_HALF_WIDTH)
+        .height + SHOULDER_TERRAIN_CLEARANCE;
+    const minY = Math.max(centerH, leftH, rightH);
     if (camY < minY) {
       camY = minY;
     }

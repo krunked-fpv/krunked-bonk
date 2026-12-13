@@ -320,7 +320,7 @@
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  width: min(520px, calc(100vw - 440px));
+  width: min(520px, calc(100vw - 460px));
 }
 
 .kb-hud-timer {
@@ -691,6 +691,7 @@
   position: fixed;
   top: 18px;
   left: 12px;
+  max-width: min(204px, calc(50vw - 276px));
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -2951,14 +2952,14 @@
 }
 
 .kb-options-section {
-  padding: 12px;
+  padding: 9px 11px;
   background: var(--kb-dither), linear-gradient(180deg, rgba(40, 29, 40, 0.94), rgba(20, 13, 24, 0.96));
   border: 3px solid var(--kb-ink);
   border-radius: 5px;
   box-shadow: inset 0 0 0 1px var(--kb-gold-trim-soft);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
 }
 
 .kb-opt-row {
@@ -2966,7 +2967,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  padding: 5px 8px;
+  padding: 3px 8px;
   border-radius: 3px;
   background: rgba(58, 45, 58, 0.6);
   border: 2px solid var(--kb-ink);
@@ -3736,7 +3737,7 @@ body.kb-touch-active .kb-hud-items {
 
   .kb-hud-tray {
     gap: 3px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .kb-slot-box {
@@ -4140,6 +4141,7 @@ body.kb-touch-active .kb-hud-items {
   .kb-hud-loadout {
     top: 36px;
     left: 8px;
+    max-width: 152px;
     gap: 3px;
   }
 

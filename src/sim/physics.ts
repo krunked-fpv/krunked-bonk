@@ -407,10 +407,14 @@ export function applyWindField(
       player.vel.y = Math.max(player.vel.y, 4.8 * strength);
     }
     const nextVy = Math.min(26.0, player.vel.y + dvY);
+    const liftedByVortex = nextVy > player.vel.y || !player.grounded;
     updraftDeltaVy += Math.max(0, nextVy - player.vel.y);
     player.vel.y = nextVy;
-    // Cushion fall speed while caught in funnel updraft
+    // Cushion fall speed & grant safe kinetic landing after tornado updraft launch
     player.peakFallSpeed = Math.min(player.peakFallSpeed, 8.0);
+    if (liftedByVortex && strength > 0.22) {
+      player.launchedByJumpPad = true;
+    }
 
     // Tangential swirl + core outward knockback fling
     const rx = dist > 1e-4 ? dx / dist : 1;
@@ -699,7 +703,10 @@ export function stepPlayerPhysics(
 
         player.vel.x = dirX * launchSpeed;
         player.vel.z = dirZ * launchSpeed;
-        player.vel.y = Math.max(jumpVy * 1.05, dirY * launchSpeed + jumpVy * 0.85);
+        player.vel.y = Math.min(
+          Math.max(22.0, jumpVy * 1.4),
+          Math.max(jumpVy * 1.05, dirY * launchSpeed + jumpVy * 0.85),
+        );
         player.pos.x = sample.pos.x + player.vel.x * dt * 0.5;
         player.pos.y = sample.pos.y + 0.35;
         player.pos.z = sample.pos.z + player.vel.z * dt * 0.5;
@@ -708,6 +715,8 @@ export function stepPlayerPhysics(
         player.railId = null;
         player.jumpBufferTimer = 0;
         player.coyoteTimer = 0;
+        player.peakFallSpeed = 0;
+        player.launchedByJumpPad = true;
 
         events.push({
           type: 'player_rail_detach',
@@ -742,6 +751,8 @@ export function stepPlayerPhysics(
         };
         const detachedId = rail.id;
         player.railId = null;
+        player.peakFallSpeed = 0;
+        player.launchedByJumpPad = true;
 
         events.push({
           type: 'player_rail_detach',
@@ -1310,10 +1321,14 @@ export function stepPlayerPhysics(
   // ==========================================================================
   // 8. GROUND SNAP, LANDING & FALL DAMAGE
   // ==========================================================================
-  if (!justHitJumpPad) {
-    const postSample = terrain.sample(player.pos.x, player.pos.z);
-    const walkable = postSample.inBounds && postSample.slopeAngleRad <= MAX_WALKABLE_SLOPE_RAD;
+  const postSample = terrain.sample(player.pos.x, player.pos.z);
+  const walkable = postSample.inBounds && postSample.slopeAngleRad <= MAX_WALKABLE_SLOPE_RAD;
 
+  if (justHitJumpPad) {
+    if (postSample.inBounds && player.pos.y < postSample.height) {
+      player.pos.y = postSample.height;
+    }
+  } else {
     if (player.grounded) {
       // Stick smoothly to downhill slopes, dunes & ramps unless launched off a steep cliff drop
       const maxSnapDrop = player.isSliding ? 0.95 : characterFlags?.hoverboard ? 0.72 : 0.55;
@@ -1331,6 +1346,20 @@ export function stepPlayerPhysics(
       } else {
         player.grounded = false;
         player.coyoteTimer = COYOTE_TIME_SEC;
+        if (postSample.inBounds && player.pos.y < postSample.height) {
+          player.pos.y = postSample.height;
+          if (!walkable) {
+            const n = postSample.normal;
+            const vDotN = player.vel.x * n.x + player.vel.y * n.y + player.vel.z * n.z;
+            if (vDotN < 0) {
+              player.vel.x -= n.x * vDotN;
+              player.vel.y -= n.y * vDotN;
+              player.vel.z -= n.z * vDotN;
+            }
+            player.vel.x += n.x * 2.5 * dt;
+            player.vel.z += n.z * 2.5 * dt;
+          }
+        }
       }
     } else if (player.vel.y <= 0 && player.pos.y <= postSample.height + 0.08) {
       if (walkable) {
@@ -1427,6 +1456,27 @@ export function stepPlayerPhysics(
         }
         player.vel.x += n.x * 2.5 * dt;
         player.vel.z += n.z * 2.5 * dt;
+      }
+    } else if (postSample.inBounds && player.pos.y < postSample.height) {
+      // Prevent airborne ascending (vel.y > 0) tunneling into rising slopes, dunes, or cliff faces
+      player.pos.y = postSample.height;
+      const n = postSample.normal;
+      if (!walkable) {
+        const vDotN = player.vel.x * n.x + player.vel.y * n.y + player.vel.z * n.z;
+        if (vDotN < 0) {
+          player.vel.x -= n.x * vDotN;
+          player.vel.y -= n.y * vDotN;
+          player.vel.z -= n.z * vDotN;
+        }
+        player.vel.x += n.x * 2.5 * dt;
+        player.vel.z += n.z * 2.5 * dt;
+      } else if (!justJumped) {
+        const vDotN = player.vel.x * n.x + player.vel.y * n.y + player.vel.z * n.z;
+        if (vDotN < 0) {
+          player.vel.x -= n.x * vDotN;
+          player.vel.y -= n.y * vDotN;
+          player.vel.z -= n.z * vDotN;
+        }
       }
     }
   }

@@ -1352,6 +1352,7 @@ export class ThreeRenderer implements IRenderer {
         dtSec,
         liveYaw: this.hasLiveLook ? this.liveLookYaw : undefined,
         livePitch: this.hasLiveLook ? this.liveLookPitch : undefined,
+        cameraObstacles: this.terrainBuilder.getCameraObstacles(),
       },
     );
 

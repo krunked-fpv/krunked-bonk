@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DARKNESS_LAMP_CHARGE_DURATION_SEC,
@@ -738,5 +739,18 @@ describe('Sprint 2B Deliverable 7: Weapon Upgrade Pools, Manual-Aim, 52/52 Enemi
     const missing = GAME_CATALOG.enemies.map((e) => e.id).filter((id) => !reachable.has(id));
     expect(missing).toEqual([]);
     expect(reachable.size).toBe(52);
+  });
+
+  it('constrains desktop HUD loadout width so 5-8 FinalBoss weapon slots wrap instead of overlapping the Boss HP bar', () => {
+    const css = readFileSync(new URL('../src/ui/styles.css', import.meta.url), 'utf8');
+    const loadoutMatch = css.match(/\.kb-hud-loadout\s*\{([^}]*)\}/);
+    expect(loadoutMatch).not.toBeNull();
+    const loadoutRule = loadoutMatch![1]!;
+    expect(loadoutRule).toMatch(/max-width:\s*min\(204px,\s*calc\(50vw - 276px\)\)/);
+
+    // At 1280px desktop width: loadout right edge <= 12 + 204 = 216px, centered Boss bar left edge = (1280 - 520) / 2 = 380px
+    const topCenterMatch = css.match(/\.kb-hud-top-center\s*\{([^}]*)\}/);
+    expect(topCenterMatch).not.toBeNull();
+    expect(topCenterMatch![1]!).toMatch(/width:\s*min\(520px,\s*calc\(100vw - 460px\)\)/);
   });
 });

@@ -48,6 +48,7 @@ import {
   sampleDesertTornadoes,
   type DesertTornadoVortex,
 } from '../sim/terrain';
+import type { CameraObstacleVolume } from '../sim/camera';
 
 /** Camera-local dense grass: tufts/m² authored at 'high', quality draws a per-cell fraction. */
 const GRASS_FIELD_DENSITY = 1.05;
@@ -362,6 +363,7 @@ export class TerrainMeshBuilder {
   private lastSandstormIntensity = 0;
   private readonly brazierLights: BrazierLightPoint[] = [];
   private readonly brazierFlames: THREE.Mesh[] = [];
+  private readonly cameraObstacles: CameraObstacleVolume[] = [];
   private currentSeed = 1;
   /** Frustum/shadow-compacted static prop batches (trees, towers, ruins, rocks). */
   private readonly propBatches: CulledInstanceBatch[] = [];
@@ -473,6 +475,14 @@ export class TerrainMeshBuilder {
       }
     }
     return best;
+  }
+
+  /**
+   * Returns static solid prop obstacle volumes (towers, walls, piers, boulders) built for the active
+   * map so the 3rd-person camera spring-arm never clips inside hollow BackSide outline shells.
+   */
+  public getCameraObstacles(): readonly CameraObstacleVolume[] {
+    return this.cameraObstacles;
   }
 
   public setGrassQuality(quality: GrassQuality): void {
@@ -1319,6 +1329,119 @@ export class TerrainMeshBuilder {
     const shadowNorm = new THREE.Vector3();
     const shadowUp = new THREE.Vector3(0, 1, 0);
 
+    const registerCameraObstacle = (
+      propKind: PropKind,
+      wx: number,
+      baseY: number,
+      wz: number,
+      rotY: number,
+      scXZ: number,
+      scY: number,
+    ): void => {
+      const cosY = Math.cos(rotY);
+      const sinY = Math.sin(rotY);
+      const pushLocalCylinder = (lx: number, lz: number, radius: number, height: number) => {
+        // Three.js rotation around +Y: x' = x*cosY + z*sinY, z' = -x*sinY + z*cosY
+        const ox = wx + (lx * cosY + lz * sinY) * scXZ;
+        const oz = wz + (-lx * sinY + lz * cosY) * scXZ;
+        this.cameraObstacles.push({
+          x: ox,
+          y: baseY,
+          z: oz,
+          radius: radius * scXZ,
+          height: height * scY,
+        });
+      };
+
+      switch (propKind) {
+        case 'castle_tower':
+          this.cameraObstacles.push({
+            x: wx,
+            y: baseY,
+            z: wz,
+            radius: 4.55 * scXZ,
+            height: 14.3 * scY,
+          });
+          break;
+        case 'castle_wall': {
+          const halfX = 6.15 * scXZ;
+          const halfZ = 1.55 * scXZ;
+          this.cameraObstacles.push({
+            x: wx,
+            y: baseY,
+            z: wz,
+            radius: Math.hypot(halfX, halfZ),
+            height: 7.3 * scY,
+            halfX,
+            halfZ,
+            cosNegY: cosY,
+            sinNegY: -sinY,
+          });
+          break;
+        }
+        case 'boulder':
+          this.cameraObstacles.push({
+            x: wx,
+            y: baseY,
+            z: wz,
+            radius: 2.05 * scXZ,
+            height: 2.35 * scY,
+          });
+          break;
+        case 'desert_boulder':
+          this.cameraObstacles.push({
+            x: wx,
+            y: baseY,
+            z: wz,
+            radius: 1.75 * scXZ,
+            height: 2.75 * scY,
+          });
+          break;
+        case 'sandstone_obelisk':
+          this.cameraObstacles.push({
+            x: wx,
+            y: baseY,
+            z: wz,
+            radius: 1.35 * scXZ,
+            height: 8.2 * scY,
+          });
+          break;
+        case 'ruin_pillar':
+          this.cameraObstacles.push({
+            x: wx,
+            y: baseY,
+            z: wz,
+            radius: 1.0 * scXZ,
+            height: 4.4 * scY,
+          });
+          break;
+        case 'citadel_pillar':
+          this.cameraObstacles.push({
+            x: wx,
+            y: baseY,
+            z: wz,
+            radius: 1.75 * scXZ,
+            height: 11.2 * scY,
+          });
+          break;
+        case 'desert_ruin':
+          pushLocalCylinder(-2.45, 0, 1.35, 6.8);
+          pushLocalCylinder(2.45, 0, 1.35, 4.0);
+          break;
+        case 'woodland_arch':
+        case 'citadel_arch':
+          pushLocalCylinder(-3.25, 0, 1.35, 8.6);
+          pushLocalCylinder(3.25, 0, 1.35, 8.6);
+          break;
+        case 'sandstone_arch':
+          pushLocalCylinder(-10.0, 0.35, 2.85, 8.2);
+          pushLocalCylinder(9.4, 0.4, 2.65, 6.8);
+          break;
+        default:
+          break;
+      }
+    };
+
     const placeInstancedProp = (
       propKind: PropKind,
       targetCount: number,
@@ -1344,15 +1467,17 @@ export class TerrainMeshBuilder {
         if (Math.hypot(x - spawn.x, z - spawn.z) < minClearanceFromSpawn) continue;
 
         const sc = scaleMin + rng() * (scaleMax - scaleMin);
-        dummy.position.set(x, sample.height - 0.15, z);
-        dummy.rotation.set(
-          (rng() - 0.5) * 0.08,
-          rng() * Math.PI * 2,
-          (rng() - 0.5) * 0.08,
-        );
-        dummy.scale.set(sc, sc * (0.9 + rng() * 0.28), sc);
+        const baseY = sample.height - 0.15;
+        const rotX = (rng() - 0.5) * 0.08;
+        const rotY = rng() * Math.PI * 2;
+        const rotZ = (rng() - 0.5) * 0.08;
+        const scY = sc * (0.9 + rng() * 0.28);
+        dummy.position.set(x, baseY, z);
+        dummy.rotation.set(rotX, rotY, rotZ);
+        dummy.scale.set(sc, scY, sc);
         dummy.updateMatrix();
         transforms.push(dummy.matrix.clone());
+        registerCameraObstacle(propKind, x, baseY, z, rotY, sc, scY);
 
         // Tight grounded contact-occlusion pad right under the prop (real sun shadows do the cast part)
         if (shadowRadius > 0) {
@@ -1417,11 +1542,13 @@ export class TerrainMeshBuilder {
         const wz = spawn.z + p.z;
         const s = terrain.sample(wx, wz);
         if (!s.inBounds) continue;
-        dummy.position.set(wx, s.height - 0.35, wz);
+        const baseY = s.height - 0.35;
+        dummy.position.set(wx, baseY, wz);
         dummy.rotation.set(0, p.rotY, 0);
         dummy.scale.setScalar(p.scale);
         dummy.updateMatrix();
         transforms.push(dummy.matrix.clone());
+        registerCameraObstacle(propKind, wx, baseY, wz, p.rotY, p.scale, p.scale);
 
         if (p.shadowR > 0) {
           shadowNorm.set(s.normal.x, s.normal.y, s.normal.z).normalize();
@@ -2033,6 +2160,7 @@ export class TerrainMeshBuilder {
     this.lastSandstormIntensity = 0;
     this.brazierLights.length = 0;
     this.brazierFlames.length = 0;
+    this.cameraObstacles.length = 0;
     this.floorIsLavaActive = false;
   }
 

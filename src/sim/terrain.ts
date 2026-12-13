@@ -672,6 +672,79 @@ function scatterFlatSpots(
 }
 
 /**
+ * Ensures every vertex and linear chord segment of a grind-rail spline clears the underlying
+ * terrain by at least `minClearance` meters so rails never cut underground across plateau lips.
+ */
+function enforceRailTerrainClearance(
+  sampler: ITerrainSampler,
+  rawPoints: readonly Vec3[],
+  minClearance = 1.25,
+): Vec3[] {
+  if (rawPoints.length < 2) {
+    return rawPoints.map((p) => ({ x: p.x, y: p.y, z: p.z }));
+  }
+
+  let pts: Vec3[] = rawPoints.map((p) => {
+    const minY = sampler.sample(p.x, p.z).height + minClearance;
+    return { x: p.x, y: Math.max(p.y, minY), z: p.z };
+  });
+
+  // Iteratively check interior chord samples and insert/lift vertices where a chord clips a ridge or terrace lip
+  for (let pass = 0; pass < 4; pass++) {
+    const next: Vec3[] = [pts[0]!];
+    let changed = false;
+
+    for (let i = 1; i < pts.length; i++) {
+      const a = next[next.length - 1]!;
+      const b = pts[i]!;
+      const segHoriz = Math.hypot(b.x - a.x, b.z - a.z);
+
+      let worstDeficit = 0;
+      let worstU = 0.5;
+      let worstRequiredY = 0;
+
+      for (let s = 1; s <= 3; s++) {
+        const u = s * 0.25;
+        const mx = lerp(a.x, b.x, u);
+        const my = lerp(a.y, b.y, u);
+        const mz = lerp(a.z, b.z, u);
+        const reqY = sampler.sample(mx, mz).height + minClearance;
+        const deficit = reqY - my;
+        if (deficit > worstDeficit) {
+          worstDeficit = deficit;
+          worstU = u;
+          worstRequiredY = reqY;
+        }
+      }
+
+      if (worstDeficit > 0.05) {
+        changed = true;
+        if (segHoriz > 1.0 && next.length < 96) {
+          const mx = lerp(a.x, b.x, worstU);
+          const mz = lerp(a.z, b.z, worstU);
+          next.push({
+            x: mx,
+            y: Math.max(lerp(a.y, b.y, worstU), worstRequiredY),
+            z: mz,
+          });
+          next.push({ x: b.x, y: b.y, z: b.z });
+        } else {
+          a.y += worstDeficit;
+          next.push({ x: b.x, y: b.y + worstDeficit, z: b.z });
+        }
+      } else {
+        next.push({ x: b.x, y: b.y, z: b.z });
+      }
+    }
+
+    pts = next;
+    if (!changed) break;
+  }
+
+  return pts;
+}
+
+/**
  * Build curved elevated grind rails that cleanly clear terrain and land near plateau lips.
  */
 function generateElevatedRails(
@@ -688,8 +761,8 @@ function generateElevatedRails(
   for (let i = 0; i < railCount; i++) {
     const isRingArc = i < half;
     const baseAngle = ((i % Math.max(1, half)) / Math.max(1, half)) * Math.PI * 2 + nextRange(rng, -0.22, 0.22);
-    const segCount = 8;
-    const points: Vec3[] = [];
+    const segCount = 16;
+    const rawPoints: Vec3[] = [];
 
     if (isRingArc) {
       const rStart = nextRange(rng, innerRadius, innerRadius + (outerRadius - innerRadius) * 0.45);
@@ -712,7 +785,7 @@ function generateElevatedRails(
         const terrainY = sampler.sample(x, z).height;
         const archLift = Math.sin(t * Math.PI) * 2.2;
         const y = Math.max(lerp(y0, y1, t) + archLift, terrainY + 1.4);
-        points.push({ x, y, z });
+        rawPoints.push({ x, y, z });
       }
     } else {
       const rOuter = nextRange(rng, outerRadius * 0.72, outerRadius * 0.92);
@@ -735,10 +808,11 @@ function generateElevatedRails(
         const terrainY = sampler.sample(x, z).height;
         const archLift = Math.sin(t * Math.PI) * 2.4;
         const y = Math.max(lerp(y0, y1, t) + archLift, terrainY + 1.4);
-        points.push({ x, y, z });
+        rawPoints.push({ x, y, z });
       }
     }
 
+    const points = enforceRailTerrainClearance(sampler, rawPoints, 1.25);
     rails.push({
       id: i + 1,
       points,
@@ -1889,7 +1963,7 @@ function createFinalBossTerrain(mapTier: MapTier, seed: number): TerrainCreation
     const startAng = (i / 4) * Math.PI * 2 + 0.14;
     const arcSpan = Math.PI * 0.5 - 0.28;
     const railR = i % 2 === 0 ? 74.0 : 94.0;
-    const points: Vec3[] = [];
+    const rawColosseumPoints: Vec3[] = [];
     for (let k = 0; k <= segCount; k++) {
       const t = k / segCount;
       const ang = startAng + arcSpan * t;
@@ -1898,8 +1972,9 @@ function createFinalBossTerrain(mapTier: MapTier, seed: number): TerrainCreation
       const rz = Math.sin(ang) * r;
       const terrainY = sampler.sample(rx, rz).height;
       const archLift = Math.sin(t * Math.PI) * 1.8;
-      points.push({ x: rx, y: terrainY + 1.55 + archLift, z: rz });
+      rawColosseumPoints.push({ x: rx, y: terrainY + 1.55 + archLift, z: rz });
     }
+    const points = enforceRailTerrainClearance(sampler, rawColosseumPoints, 1.25);
     rails.push({
       id: i + 1,
       points,

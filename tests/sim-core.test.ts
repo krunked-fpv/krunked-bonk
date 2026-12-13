@@ -30,11 +30,12 @@ import {
   type WallHit,
 } from '../src/contracts/index';
 import { GAME_CATALOG, getChallengeById } from '../src/data/index';
-import { computeCameraRig } from '../src/sim/camera';
+import { computeCameraRig, type CameraObstacleVolume } from '../src/sim/camera';
 import { createSimEngine } from '../src/sim/engine';
 import { computeSimStateHash } from '../src/sim/hash';
 import {
   applyWindField,
+  evaluateRailSpline,
   getHoverboardDistance,
   GRAVITY_LOW,
   GRAVITY_SLIGHT_FLOAT,
@@ -964,5 +965,210 @@ describe('All 4 biome terrains & zero-NaN guarantees', () => {
       expect(nanSample.inBounds).toBe(false);
       expect(nanSample.surfaceTag).toBe('void');
     }
+  });
+});
+
+describe('Sprint 5 Fix Wave Regressions (tunneling, rail clearance, kinetic fall safety, camera obstacles)', () => {
+  it('prevents airborne ascending uphill floor tunneling on Desert T1 seed=111252 (Megachad WallHugger)', () => {
+    const engine = createSimEngine();
+    engine.initRun({
+      seed: 111252,
+      characterId: 'Megachad',
+      mapId: 'Desert',
+      mapTier: 1,
+      shopLevels: { Weapons: 1, Tomes: 1, Refresh: 2, Skip: 2, Banish: 2, Toggler: 0 },
+      poolFilter: { unlockAll: true, togglerOwned: false, disabledPoolIds: [] },
+    });
+    const terrain = engine.getTerrainSampler();
+
+    let worstClearance = Infinity;
+    for (let t = 1; t <= 480; t++) {
+      const st = engine.getState();
+      if (st.phase === 'game_over' || st.phase === 'victory') break;
+      if (st.pendingOffer) {
+        engine.applyDraftChoice(0);
+        continue;
+      }
+      const p = st.player;
+      const angle = (t * 0.009 + 111252 * 0.37) % (Math.PI * 2);
+      const targetX = Math.cos(angle) * (terrain.arenaRadius + 15);
+      const targetZ = Math.sin(angle) * (terrain.arenaRadius + 15);
+      const yaw = Math.atan2(-(targetX - p.pos.x), -(targetZ - p.pos.z));
+      const inp = createEmptyInputFrame(yaw, 0);
+      inp.moveZ = 1;
+      inp.moveX = Math.sin(t * 0.08) > 0 ? 0.65 : -0.65;
+      inp.crouchSlide = t % 40 >= 15 && t % 40 < 30;
+      inp.jumpPressed = t % 18 === 0;
+      inp.jump = t % 18 < 6;
+      inp.interactPressed = t % 25 === 0;
+      inp.fireHeld = true;
+      engine.step(inp);
+
+      const after = engine.getState().player;
+      const smp = terrain.sample(after.pos.x, after.pos.z);
+      if (smp.inBounds) {
+        const diff = after.pos.y - smp.height;
+        if (diff < worstClearance) worstClearance = diff;
+      }
+    }
+
+    expect(worstClearance).toBeGreaterThanOrEqual(-0.05);
+    expect(engine.getState().summary.unstuckRecoveries).toBe(0);
+  });
+
+  it('guarantees every point along every grind rail clears terrain across plateau lips (seed=113386 Forest T2 & all biomes)', () => {
+    const cases: Array<{ mapId: MapId; tier: MapTier; seed: number }> = [
+      { mapId: 'Forest', tier: 2, seed: 113386 },
+      { mapId: 'Forest', tier: 1, seed: 102425 },
+      { mapId: 'Forest', tier: 3, seed: 111155 },
+      { mapId: 'Desert', tier: 2, seed: 101261 },
+      { mapId: 'Graveyard', tier: 1, seed: 67001 },
+      { mapId: 'FinalBossMap', tier: 1, seed: 404 },
+    ];
+
+    for (const c of cases) {
+      const bundle = createTerrainSampler(c.mapId, c.tier, c.seed);
+      for (const rail of bundle.rails) {
+        for (let step = 0; step <= 50; step++) {
+          const t = step / 50;
+          const pt = evaluateRailSpline(rail, t).pos;
+          const groundH = bundle.sampler.sample(pt.x, pt.z).height;
+          expect(
+            pt.y - groundH,
+            `${c.mapId} T${c.tier} seed=${c.seed} rail=${rail.id} t=${t.toFixed(2)} dipped below terrain clearance`,
+          ).toBeGreaterThanOrEqual(1.0);
+        }
+      }
+    }
+  });
+
+  it('grants safe kinetic landing after rail detach and Desert tornado updrafts while preserving normal cliff fall damage', () => {
+    const flatTerrain = createFlatTestTerrain({ arenaRadius: 160 });
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 102425, characterId: 'Calcium', mapId: 'Forest', mapTier: 1 });
+    state.rails = [
+      {
+        id: 5,
+        points: [
+          { x: 0, y: 12, z: 0 },
+          { x: 0, y: 20, z: -40 },
+        ],
+        totalLength: Math.hypot(8, 40),
+      },
+    ];
+
+    // 1. Attach to high uphill rail, jump off, and fall back to ground -> 0 fall damage
+    const events: SimEvent[] = [];
+    state.player.pos = { x: 0, y: 14, z: -10 };
+    state.player.vel = { x: 0, y: -2, z: -15 };
+    state.player.grounded = false;
+    state.tick += 1;
+    stepPlayerPhysics(state, createEmptyInputFrame(0, 0), flatTerrain, events);
+    expect(state.player.railId).toBe(5);
+
+    state.tick += 1;
+    stepPlayerPhysics(state, { ...createEmptyInputFrame(0, 0), jump: true, jumpPressed: true }, flatTerrain, events);
+    expect(state.player.railId).toBeNull();
+    expect(state.player.launchedByJumpPad).toBe(true);
+
+    const hpAfterDetach = state.player.hp;
+    let landedAfterRail = false;
+    for (let t = 0; t < 240 && !landedAfterRail; t++) {
+      state.tick += 1;
+      const evs: SimEvent[] = [];
+      stepPlayerPhysics(state, createEmptyInputFrame(0, 0), flatTerrain, evs);
+      if (evs.some((e) => e.type === 'player_land')) {
+        landedAfterRail = true;
+        expect(evs.some((e) => e.type === 'player_fall_damage')).toBe(false);
+      }
+    }
+    expect(landedAfterRail).toBe(true);
+    expect(state.player.hp).toBe(hpAfterDetach);
+    expect(state.player.launchedByJumpPad).toBe(false);
+
+    // 2. Desert tornado updraft launch -> safe landing with 0 fall damage
+    const desertEng = createSimEngine();
+    const dState = desertEng.initRun({ seed: 103589, characterId: 'Roberto', mapId: 'Desert', mapTier: 2 });
+    const dTerrain = desertEng.getTerrainSampler();
+    const field = sampleDesertTornadoes(10, 103589, dTerrain.arenaRadius, dTerrain);
+    const v = field.tornadoes[0]!;
+    dState.player.pos = { x: v.pos.x + 1.0, y: v.pos.y + 0.2, z: v.pos.z };
+    dState.player.vel = { x: 0, y: 0, z: 0 };
+    dState.player.grounded = true;
+    applyWindField(dState.player, field, FIXED_DT);
+    expect(dState.player.launchedByJumpPad).toBe(true);
+
+    // Drop player at high fall speed from that tornado launch -> 0 fall damage
+    const hpPreTornadoLand = dState.player.hp;
+    dState.player.pos = { x: 0, y: 0.4, z: 0 };
+    dState.player.vel = { x: 0, y: -36, z: 0 };
+    dState.player.peakFallSpeed = 36;
+    dState.player.grounded = false;
+    dState.tick += 1;
+    const tornadoLandEvs: SimEvent[] = [];
+    stepPlayerPhysics(dState, createEmptyInputFrame(), flatTerrain, tornadoLandEvs);
+    expect(dState.player.hp).toBe(hpPreTornadoLand);
+    expect(tornadoLandEvs.some((e) => e.type === 'player_fall_damage')).toBe(false);
+    expect(dState.player.launchedByJumpPad).toBe(false);
+
+    // 3. Subsequent unassisted high cliff fall (no slide, no pad/rail/tornado) MUST still take authentic fall damage!
+    dState.player.pos = { x: 10, y: 0.4, z: 0 };
+    dState.player.vel = { x: 0, y: -(FALL_DAMAGE_SPEED_THRESHOLD + 9), z: 0 };
+    dState.player.peakFallSpeed = FALL_DAMAGE_SPEED_THRESHOLD + 9;
+    dState.player.grounded = false;
+    dState.tick += 1;
+    const cliffEvs: SimEvent[] = [];
+    stepPlayerPhysics(dState, createEmptyInputFrame(), flatTerrain, cliffEvs);
+    expect(dState.player.hp).toBeLessThan(hpPreTornadoLand);
+    expect(cliffEvs.some((e) => e.type === 'player_fall_damage')).toBe(true);
+  });
+
+  it('pulls 3rd-person camera in front of solid stone towers, rotated walls, and lateral near-plane cliffs', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 910, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    const player = state.player;
+    player.pos = { x: 0, y: 0, z: 0 };
+    player.vel = { x: 0, y: 0, z: 0 };
+
+    // 1. Stone Castle Tower cylinder directly behind player (+Z at z=8, radius=4.55)
+    const tower: CameraObstacleVolume = { x: 0, y: -0.35, z: 8.5, radius: 4.55, height: 14.3 };
+    const towerRig = computeCameraRig(player, player, 1.0, DEFAULT_RENDER_SETTINGS, null, 0, 0, {
+      liveYaw: 0, // looking -Z -> camera sits toward +Z
+      livePitch: 0,
+      cameraObstacles: [tower],
+    });
+    const distFromTowerCenter = Math.hypot(towerRig.position.x - tower.x, towerRig.position.z - tower.z);
+    expect(towerRig.actualDistance).toBeLessThan(DEFAULT_RENDER_SETTINGS.cameraDistance);
+    expect(distFromTowerCenter).toBeGreaterThan(tower.radius);
+
+    // 2. Rotated Castle Wall oriented box behind player
+    const rotY = Math.PI / 4;
+    const wall: CameraObstacleVolume = {
+      x: 0,
+      y: -0.35,
+      z: 6.0,
+      radius: Math.hypot(6.15, 1.55),
+      height: 7.3,
+      halfX: 6.15,
+      halfZ: 1.55,
+      cosNegY: Math.cos(-rotY),
+      sinNegY: Math.sin(-rotY),
+    };
+    const wallRig = computeCameraRig(player, player, 1.0, DEFAULT_RENDER_SETTINGS, null, 0, 0, {
+      liveYaw: 0,
+      livePitch: 0,
+      cameraObstacles: [wall],
+    });
+    expect(wallRig.actualDistance).toBeLessThan(5.0);
+
+    // 3. Steep lateral cliff wall immediately to the left of the camera's near-plane shoulder (x <= -0.45)
+    const sideCliffTerrain = createFlatTestTerrain({
+      heightFn: (x, z) => (x <= -0.4 && z >= 4.0 ? 9.0 : 0),
+    });
+    const sideRig = computeCameraRig(player, player, 1.0, DEFAULT_RENDER_SETTINGS, sideCliffTerrain, 0, 0, {
+      liveYaw: 0,
+      livePitch: 0,
+    });
+    expect(sideRig.actualDistance).toBeLessThan(5.0);
   });
 });
