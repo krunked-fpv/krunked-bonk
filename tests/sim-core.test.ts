@@ -1123,6 +1123,37 @@ describe('Sprint 5 Fix Wave Regressions (tunneling, rail clearance, kinetic fall
     expect(cliffEvs.some((e) => e.type === 'player_fall_damage')).toBe(true);
   });
 
+  it('does not grant tornado fall immunity to a player who keeps descending through the funnel', () => {
+    const flatTerrain = createFlatTestTerrain({ arenaRadius: 160 });
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 103589, characterId: 'Roberto', mapId: 'Desert', mapTier: 2 });
+    const terrain = engine.getTerrainSampler();
+    const field = sampleDesertTornadoes(10, 103589, terrain.arenaRadius, terrain);
+    const v = field.tornadoes[0]!;
+
+    // Airborne at -30 m/s, falling into the tornado core: one updraft tick cannot reverse the fall
+    state.player.pos = { x: v.pos.x + 1.0, y: v.pos.y + 4.0, z: v.pos.z };
+    state.player.vel = { x: 0, y: -30, z: 0 };
+    state.player.grounded = false;
+    state.player.peakFallSpeed = 30;
+    state.player.launchedByJumpPad = false;
+    applyWindField(state.player, field, FIXED_DT);
+    expect(state.player.vel.y).toBeLessThan(0);
+    expect(state.player.launchedByJumpPad).toBe(false);
+    // Peak fall speed only reflects the honestly braked descent, never an arbitrary 8 m/s cushion
+    expect(state.player.peakFallSpeed).toBeCloseTo(-state.player.vel.y, 6);
+    expect(state.player.peakFallSpeed).toBeGreaterThan(FALL_DAMAGE_SPEED_THRESHOLD);
+
+    // Landing after that still applies authentic fall damage
+    const hpBefore = state.player.hp;
+    state.player.pos = { x: 0, y: 0.4, z: 0 };
+    state.tick += 1;
+    const evs: SimEvent[] = [];
+    stepPlayerPhysics(state, createEmptyInputFrame(), flatTerrain, evs);
+    expect(evs.some((e) => e.type === 'player_fall_damage')).toBe(true);
+    expect(state.player.hp).toBeLessThan(hpBefore);
+  });
+
   it('pulls 3rd-person camera in front of solid stone towers, rotated walls, and lateral near-plane cliffs', () => {
     const engine = createSimEngine();
     const state = engine.initRun({ seed: 910, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
@@ -1170,5 +1201,54 @@ describe('Sprint 5 Fix Wave Regressions (tunneling, rail clearance, kinetic fall
       livePitch: 0,
     });
     expect(sideRig.actualDistance).toBeLessThan(5.0);
+  });
+
+  it('never leaves the 3rd-person camera inside a walk-through tower or pillar that contains the player pivot', () => {
+    const engine = createSimEngine();
+    const state = engine.initRun({ seed: 911, characterId: 'Fox', mapId: 'Forest', mapTier: 1 });
+    const player = state.player;
+    player.vel = { x: 0, y: 0, z: 0 };
+    const flat = createFlatTestTerrain({ arenaRadius: 160 });
+
+    const tower: CameraObstacleVolume = { x: 0, y: -0.35, z: 0, radius: 4.55, height: 14.3 };
+    const pillar: CameraObstacleVolume = { x: 30, y: -0.35, z: 0, radius: 1.75, height: 11.2 };
+    const insideVolume = (p: { x: number; y: number; z: number }, o: CameraObstacleVolume) =>
+      p.y >= o.y && p.y <= o.y + o.height && Math.hypot(p.x - o.x, p.z - o.z) <= o.radius;
+
+    const cases: Array<{ pos: { x: number; y: number; z: number }; o: CameraObstacleVolume }> = [
+      { pos: { x: 0, y: 0, z: 0 }, o: tower }, // dead centre of the tower
+      { pos: { x: 2.5, y: 0, z: 1.0 }, o: tower }, // off-centre near the wall
+      { pos: { x: 30.4, y: 0, z: 0 }, o: pillar },
+    ];
+    for (const c of cases) {
+      player.pos = { ...c.pos };
+      for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 3]) {
+        for (const pitch of [-0.6, 0, 0.5, 1.2]) {
+          for (const terrain of [null, flat]) {
+            const rig = computeCameraRig(player, player, 1.0, DEFAULT_RENDER_SETTINGS, terrain, 0.6, 0.37, {
+              liveYaw: yaw,
+              livePitch: pitch,
+              cameraObstacles: [tower, pillar],
+            });
+            expect(Number.isFinite(rig.position.x + rig.position.y + rig.position.z)).toBe(true);
+            expect(insideVolume(rig.position, c.o)).toBe(false);
+          }
+        }
+      }
+    }
+
+    // Short camera distance with the pivot near a wall: forced back out past the far face, not left inside
+    player.pos = { x: 0, y: 0, z: 0 };
+    const shortRig = computeCameraRig(
+      player,
+      player,
+      1.0,
+      { ...DEFAULT_RENDER_SETTINGS, cameraDistance: 2.0 },
+      flat,
+      0,
+      0,
+      { liveYaw: 0, livePitch: 0, cameraObstacles: [tower] },
+    );
+    expect(insideVolume(shortRig.position, tower)).toBe(false);
   });
 });

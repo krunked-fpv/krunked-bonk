@@ -358,6 +358,7 @@ export class HudOverlay {
   private bannerBox: HTMLDivElement | null = null;
   private weaponTray: HTMLDivElement | null = null;
   private tomeTray: HTMLDivElement | null = null;
+  private lastLoadoutSlotCount = -1;
   private itemStrip: HTMLDivElement | null = null;
 
   private killsVal: HTMLSpanElement | null = null;
@@ -674,6 +675,7 @@ export class HudOverlay {
     this.bannerBox = bannerBox;
     this.weaponTray = weaponTray;
     this.tomeTray = tomeTray;
+    this.lastLoadoutSlotCount = -1;
     this.itemStrip = itemStrip;
     this.killsVal = killsPill.val;
     this.goldVal = goldPill.val;
@@ -797,6 +799,12 @@ export class HudOverlay {
     // 6. Weapon & Tome Slot Trays + Item Strip (never clip extra/stolen slots beyond save maxSlots!)
     const maxWeapons = Math.max(ctx.maxWeaponSlots ?? MAX_WEAPON_SLOTS, player.weapons.length);
     const maxTomes = Math.max(ctx.maxTomeSlots ?? MAX_TOME_SLOTS, player.tomes.length);
+    const slotCount = maxWeapons + maxTomes;
+    if (slotCount !== this.lastLoadoutSlotCount) {
+      this.lastLoadoutSlotCount = slotCount;
+      // Mobile CSS sizes slots from this count so the whole loadout stays on one row
+      this.weaponTray?.parentElement?.style.setProperty('--kb-slot-count', String(slotCount));
+    }
     this.updateWeaponTray(state, catalog, maxWeapons);
     this.updateTomeTray(state, catalog, maxTomes);
     this.updateItemStrip(state, catalog);

@@ -407,13 +407,20 @@ export function applyWindField(
       player.vel.y = Math.max(player.vel.y, 4.8 * strength);
     }
     const nextVy = Math.min(26.0, player.vel.y + dvY);
-    const liftedByVortex = nextVy > player.vel.y || !player.grounded;
+    // Only a genuine upward launch (the vortex actually carries the player upward) earns the
+    // pad-style safe landing. A player who keeps descending through the funnel is not exempt.
+    const liftedByVortex = nextVy > 0;
     updraftDeltaVy += Math.max(0, nextVy - player.vel.y);
     player.vel.y = nextVy;
     // Cushion fall speed & grant safe kinetic landing after tornado updraft launch
-    player.peakFallSpeed = Math.min(player.peakFallSpeed, 8.0);
-    if (liftedByVortex && strength > 0.22) {
-      player.launchedByJumpPad = true;
+    if (liftedByVortex) {
+      player.peakFallSpeed = Math.min(player.peakFallSpeed, 8.0);
+      if (strength > 0.22) {
+        player.launchedByJumpPad = true;
+      }
+    } else {
+      // Still descending: like gliding, only the honestly braked fall speed carries forward.
+      player.peakFallSpeed = Math.min(player.peakFallSpeed, -nextVy);
     }
 
     // Tangential swirl + core outward knockback fling

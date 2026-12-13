@@ -17,7 +17,7 @@ import {
   getShopUpgradeById,
 } from '../src/data/index';
 import { createSaveManager, sanitizeSaveData, type StorageLike } from '../src/app/SaveManager';
-import { KeyboardMouseDriver } from '../src/input/KeyboardMouseDriver';
+import { DRAFT_INPUT_GRACE_MS, KeyboardMouseDriver } from '../src/input/KeyboardMouseDriver';
 import {
   BASE_TORNADO_VISUAL_RADIUS,
   computeDesertTornadoVisualState,
@@ -542,6 +542,73 @@ describe('Sprint 2B Deliverables 5 & 6: Keybinds, F9 Click-Bleed Guard & HUD Wea
     res = driver.poll(0.02, 'playing');
     expect(res.lookDeltaYaw).not.toBe(0);
     expect(res.lookDeltaPitch).not.toBe(0);
+
+    driver.detach();
+  });
+
+  it('gives the Level-Up draft an input grace: held D auto-repeat and an immediate Space cannot move focus or confirm', () => {
+    const listeners = new Map<string, Set<(ev: unknown) => void>>();
+    const addListener = (type: string, fn: (ev: unknown) => void) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    };
+    const removeListener = (type: string, fn: (ev: unknown) => void) => {
+      listeners.get(type)?.delete(fn);
+    };
+    const emit = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of listeners.get(type) ?? []) {
+        fn({ preventDefault: () => {}, ...ev });
+      }
+    };
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { addEventListener: addListener, removeEventListener: removeListener },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { addEventListener: addListener, removeEventListener: removeListener, pointerLockElement: null },
+    });
+
+    let clock = 1000;
+    const driver = new KeyboardMouseDriver(() => clock);
+    driver.attach({ addEventListener: addListener, removeEventListener: removeListener } as unknown as HTMLElement);
+    driver.poll(0.02, 'playing');
+
+    // Player is strafing right (D held) when the Level-Up modal opens
+    emit('keydown', { code: 'KeyD', repeat: false });
+    let res = driver.poll(0.02, 'playing');
+    expect(res.moveX).toBe(1);
+
+    res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual([]);
+
+    // Held-D auto-repeat and a fresh Space jump-mash inside the grace window are ignored
+    clock += 50;
+    emit('keydown', { code: 'KeyD', repeat: true });
+    emit('keydown', { code: 'Space', repeat: false });
+    emit('keydown', { code: 'Digit2', repeat: false });
+    res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual([]);
+    expect(res.draftChoiceIndex).toBeNull();
+    emit('keyup', { code: 'Space' });
+    emit('keyup', { code: 'Digit2' });
+
+    // After the grace window, D auto-repeat still stays quarantined until D is released
+    clock += DRAFT_INPUT_GRACE_MS;
+    emit('keydown', { code: 'KeyD', repeat: true });
+    res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual([]);
+
+    // Deliberate fresh input after the grace window works normally
+    emit('keyup', { code: 'KeyD' });
+    emit('keydown', { code: 'KeyD', repeat: false });
+    emit('keydown', { code: 'Space', repeat: false });
+    res = driver.poll(0.02, 'level_up');
+    expect(res.uiActions).toEqual(['right', 'confirm']);
 
     driver.detach();
   });

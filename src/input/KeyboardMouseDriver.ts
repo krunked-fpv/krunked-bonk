@@ -29,6 +29,12 @@ const DRAFT_PHASES: ReadonlySet<GamePhase> = new Set([
   'microwave',
 ]);
 
+/**
+ * After a draft modal (Level-Up, chest, merchant, microwave) opens, keyboard nav/commit input is
+ * ignored for this long so a jump/strafe mash from gameplay cannot move focus or pick a card.
+ */
+export const DRAFT_INPUT_GRACE_MS = 350;
+
 const BASE_MOUSE_RAD_PER_PX = 0.0022;
 const MAX_MOUSE_DELTA_PX = 250;
 const TOUCH_MOUSE_GUARD_MS = 650;
@@ -85,6 +91,17 @@ export class KeyboardMouseDriver {
   private lastTouchTimestampMs = -Infinity;
 
   private onActivityCallback: (() => void) | null = null;
+
+  /** Timestamp when the current draft modal opened (-Infinity when no draft is open) */
+  private draftOpenedAtMs = -Infinity;
+  /** Keys already held when the draft opened; their presses/auto-repeats are ignored until keyup */
+  private readonly draftCarriedKeys = new Set<string>();
+
+  private readonly nowMs: () => number;
+
+  constructor(nowMs: () => number = () => performance.now()) {
+    this.nowMs = nowMs;
+  }
 
   public setOnActivity(cb: (() => void) | null): void {
     this.onActivityCallback = cb;
@@ -207,7 +224,23 @@ export class KeyboardMouseDriver {
   }
 
   public poll(_dtSec: number, phase: GamePhase, clearSimEdges = true): KeyboardMousePollResult {
+    const prevPhase = this.currentPhase;
     this.currentPhase = phase;
+
+    if (DRAFT_PHASES.has(phase) && !DRAFT_PHASES.has(prevPhase)) {
+      // Draft modal just opened: start the input grace window and quarantine held keys
+      this.draftOpenedAtMs = this.nowMs();
+      this.draftCarriedKeys.clear();
+      for (const code of this.keysDown) this.draftCarriedKeys.add(code);
+      this.draftChoiceIndex = null;
+      this.rerollPressed = false;
+      this.banishPressed = false;
+      this.skipPressed = false;
+      this.uiActions = [];
+    } else if (!DRAFT_PHASES.has(phase)) {
+      this.draftOpenedAtMs = -Infinity;
+      this.draftCarriedKeys.clear();
+    }
 
     if (phase !== 'playing') {
       this.jumpPressed = false;
@@ -307,6 +340,7 @@ export class KeyboardMouseDriver {
 
   private clearHeldState(): void {
     this.keysDown.clear();
+    this.draftCarriedKeys.clear();
     this.lmbHeld = false;
     this.rmbHeld = false;
     this.lookDeltaX = 0;
@@ -486,6 +520,13 @@ export class KeyboardMouseDriver {
       ev.preventDefault();
     }
 
+    // Draft input grace: ignore keys carried over from gameplay (incl. auto-repeat) until they are
+    // released, and ignore any fresh nav/commit press during the first DRAFT_INPUT_GRACE_MS.
+    if (DRAFT_PHASES.has(this.currentPhase)) {
+      if (this.draftCarriedKeys.has(code)) return;
+      if (this.nowMs() - this.draftOpenedAtMs < DRAFT_INPUT_GRACE_MS) return;
+    }
+
     // Directional keys allow keyboard auto-repeat for smooth scrolling/slider scrubbing
     if (code === 'ArrowUp' || code === 'KeyW') {
       this.uiActions.push('up');
@@ -535,5 +576,6 @@ export class KeyboardMouseDriver {
 
   private readonly handleKeyUp = (ev: KeyboardEvent): void => {
     this.keysDown.delete(ev.code);
+    this.draftCarriedKeys.delete(ev.code);
   };
 }

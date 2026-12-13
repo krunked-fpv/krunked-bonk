@@ -3725,24 +3725,31 @@ body.kb-touch-active .kb-hud-items {
     padding: 2px 4px;
   }
 
-  /* Row 2 (y 44..76): weapons + tomes in one compact row */
+  /* Row 2 (y 44..76): weapons + tomes in one compact row. Slot size shrinks with the live
+     slot count (--kb-slot-count, set by HudOverlay) so 4+4 and FinalBoss 8+4 never wrap
+     into the counters row or the boss stack at y=120. */
   .kb-hud-loadout {
+    --kb-slot-size: clamp(
+      16px,
+      calc((100vw - 122px - (var(--kb-slot-count, 8) - 1) * 3px) / var(--kb-slot-count, 8)),
+      32px
+    );
     top: 44px;
     left: 8px;
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 3px;
     max-width: calc(100vw - 122px);
   }
 
   .kb-hud-tray {
     gap: 3px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
 
   .kb-slot-box {
-    width: 32px;
-    height: 32px;
+    width: var(--kb-slot-size, 32px);
+    height: var(--kb-slot-size, 32px);
     padding: 1px;
     border-radius: 3px;
   }
@@ -3752,8 +3759,8 @@ body.kb-touch-active .kb-hud-items {
   }
 
   .kb-slot-icon svg {
-    width: 17px;
-    height: 17px;
+    width: calc(var(--kb-slot-size, 32px) * 0.53);
+    height: calc(var(--kb-slot-size, 32px) * 0.53);
   }
 
   .kb-slot-name {

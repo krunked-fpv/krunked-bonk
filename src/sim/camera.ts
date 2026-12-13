@@ -165,14 +165,59 @@ function pointHitsAnyCameraObstacle(
   for (let i = 0; i < obstacles.length; i++) {
     const o = obstacles[i]!;
     if (!pointHitsObstacle(sx, sy, sz, o, pad)) continue;
-    // If the player's own pivot is already inside a decorative obstacle, skip it only when checking
-    // far outside; otherwise keep pulling forward to avoid entering BackSide ink shells.
+    // Obstacles that contain the pivot cannot be resolved by pulling the camera toward the pivot.
+    // The sweep skips them here; `resolveContainingObstacleExit` then pushes the camera out of them.
     if (pointHitsObstacle(pivotX, pivotY, pivotZ, o, 0)) {
       continue;
     }
     return true;
   }
   return false;
+}
+
+/**
+ * Distance along the back ray at which the camera fully leaves every (convex) obstacle that
+ * contains the pivot, including `OBSTACLE_PAD`. Returns 0 when the pivot is in no obstacle and
+ * `Infinity` when the ray cannot exit within `maxDist`.
+ */
+function resolveContainingObstacleExit(
+  pivotX: number,
+  pivotY: number,
+  pivotZ: number,
+  backX: number,
+  backY: number,
+  backZ: number,
+  obstacles: readonly CameraObstacleVolume[],
+  maxDist: number,
+): number {
+  let exitDist = 0;
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i]!;
+    if (!pointHitsObstacle(pivotX, pivotY, pivotZ, o, 0)) continue;
+    const coarseStep = 0.25;
+    let outside = -1;
+    for (let d = coarseStep; d <= maxDist + 1e-6; d += coarseStep) {
+      if (!pointHitsObstacle(pivotX + backX * d, pivotY + backY * d, pivotZ + backZ * d, o, OBSTACLE_PAD)) {
+        outside = d;
+        break;
+      }
+    }
+    if (outside < 0) {
+      return Infinity;
+    }
+    let lo = outside - coarseStep;
+    let hi = outside;
+    for (let r = 0; r < 8; r++) {
+      const mid = (lo + hi) * 0.5;
+      if (pointHitsObstacle(pivotX + backX * mid, pivotY + backY * mid, pivotZ + backZ * mid, o, OBSTACLE_PAD)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    exitDist = Math.max(exitDist, hi);
+  }
+  return exitDist;
 }
 
 function isCameraSampleObstructed(
@@ -539,6 +584,49 @@ export function computeCameraRig(
     actualDistance = lerp(options.prevActualDistance, actualDistance, recoverAlpha);
   }
 
+  // Pivot inside a walk-through render prop (tower, pillar, ...): pulling in can never clear it,
+  // so push the camera out along the back ray past the prop's far face. If that exit point is
+  // blocked (cliff, another prop, or no exit within range), lift the camera above the prop roof.
+  let liftAboveY = -Infinity;
+  if (obstacles && obstacles.length > 0) {
+    const exitDist = resolveContainingObstacleExit(
+      pivotX,
+      pivotY,
+      pivotZ,
+      backX,
+      backY,
+      backZ,
+      obstacles,
+      MAX_3RD_BOSS_DISTANCE,
+    );
+    if (exitDist > actualDistance) {
+      const exitBlocked =
+        !Number.isFinite(exitDist) ||
+        isCameraSampleObstructed(
+          pivotX + backX * exitDist,
+          pivotY + backY * exitDist,
+          pivotZ + backZ * exitDist,
+          pivotX,
+          pivotY,
+          pivotZ,
+          right.x,
+          right.z,
+          terrain,
+          obstacles,
+        );
+      if (exitBlocked) {
+        for (let i = 0; i < obstacles.length; i++) {
+          const o = obstacles[i]!;
+          if (pointHitsObstacle(pivotX, pivotY, pivotZ, o, 0)) {
+            liftAboveY = Math.max(liftAboveY, o.y + o.height + OBSTACLE_PAD);
+          }
+        }
+      } else {
+        actualDistance = exitDist;
+      }
+    }
+  }
+
   let camX = pivotX + backX * actualDistance + shakeOffset.x;
   let camY = pivotY + backY * actualDistance + shakeOffset.y;
   let camZ = pivotZ + backZ * actualDistance + shakeOffset.z;
@@ -547,11 +635,17 @@ export function computeCameraRig(
   if (
     obstacles &&
     obstacles.length > 0 &&
-    pointHitsAnyCameraObstacle(camX, camY, camZ, pivotX, pivotY, pivotZ, obstacles, 0.25)
+    (pointHitsAnyCameraObstacle(camX, camY, camZ, pivotX, pivotY, pivotZ, obstacles, 0.25) ||
+      obstacles.some(
+        (o) => pointHitsObstacle(pivotX, pivotY, pivotZ, o, 0) && pointHitsObstacle(camX, camY, camZ, o, 0),
+      ))
   ) {
     camX = pivotX + backX * actualDistance;
     camY = pivotY + backY * actualDistance;
     camZ = pivotZ + backZ * actualDistance;
+  }
+  if (camY < liftAboveY) {
+    camY = liftAboveY;
   }
 
   // Hard floor guarantee across center + near-plane shoulders: camera NEVER clips underground
