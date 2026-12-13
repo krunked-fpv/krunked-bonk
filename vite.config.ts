@@ -48,8 +48,11 @@ function customPackDevMiddleware(): Plugin {
         }
 
         if (!fs.existsSync(CUSTOM_PACK_DIR)) {
-          res.statusCode = 404;
-          res.end('Custom pack directory not found');
+          // No local pack: answer the boot-time manifest probe with an empty 204 (silent dev console);
+          // CustomPackLoader treats the empty body as "no custom pack". Other paths stay 404.
+          const isManifestProbe = rawUrl.split('?')[0] === `${CUSTOM_PACK_PREFIX}manifest.json`;
+          res.statusCode = isManifestProbe ? 204 : 404;
+          res.end(isManifestProbe ? undefined : 'Custom pack directory not found');
           return;
         }
 

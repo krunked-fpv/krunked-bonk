@@ -343,6 +343,8 @@ export class HudOverlay {
   private bossName: HTMLSpanElement | null = null;
   private bossHpText: HTMLSpanElement | null = null;
   private bossFill: HTMLDivElement | null = null;
+  private bossBadge: HTMLSpanElement | null = null;
+  private lastBossBadge = '';
 
   private pylonBar: HTMLDivElement | null = null;
   private pylonLabel: HTMLSpanElement | null = null;
@@ -441,27 +443,34 @@ export class HudOverlay {
     const bossStack = document.createElement('div');
     bossStack.className = 'kb-hud-boss-stack';
 
+    // Razor-tight boss header: one wide HP bar with the name + HP printed inside it,
+    // plus an inline phase / shield badge (no stacked title row eating vertical space).
     const bossBox = document.createElement('div');
     bossBox.className = 'kb-hud-boss';
     bossBox.setAttribute('data-kb-boss-hud', 'true');
-    const bossHeader = document.createElement('div');
-    bossHeader.className = 'kb-hud-boss-header';
-    const bossTitleWrap = document.createElement('span');
-    bossTitleWrap.className = 'kb-hud-boss-title';
-    const bossSkull = createSvgIcon(getUiIconSvg('skull', 15), 'kb-boss-icon');
-    const bossName = document.createElement('span');
-    bossTitleWrap.append(bossSkull, bossName);
-    const bossHpText = document.createElement('span');
-    bossHpText.className = 'kb-hud-boss-hp-text';
-    bossHeader.append(bossTitleWrap, bossHpText);
+    const bossRow = document.createElement('div');
+    bossRow.className = 'kb-hud-boss-row';
     const bossBar = document.createElement('div');
     bossBar.className = 'kb-hud-boss-bar';
     const bossFill = document.createElement('div');
     bossFill.className = 'kb-hud-boss-fill';
-    bossBar.appendChild(bossFill);
-    bossBox.append(bossHeader, bossBar);
+    const bossLabel = document.createElement('div');
+    bossLabel.className = 'kb-hud-boss-header';
+    const bossTitleWrap = document.createElement('span');
+    bossTitleWrap.className = 'kb-hud-boss-title';
+    const bossSkull = createSvgIcon(getUiIconSvg('skull', 12), 'kb-boss-icon');
+    const bossName = document.createElement('span');
+    bossTitleWrap.append(bossSkull, bossName);
+    const bossHpText = document.createElement('span');
+    bossHpText.className = 'kb-hud-boss-hp-text';
+    bossLabel.append(bossTitleWrap, bossHpText);
+    bossBar.append(bossFill, bossLabel);
+    const bossBadge = document.createElement('span');
+    bossBadge.className = 'kb-hud-boss-badge';
+    bossRow.append(bossBar, bossBadge);
+    bossBox.appendChild(bossRow);
 
-    // Final Boss 11-Pylon Tracker HUD (positioned cleanly under Boss HP bar)
+    // Final Boss 11-Pylon Tracker: slim pip strip flush beneath the Boss HP bar
     const pylonBar = document.createElement('div');
     pylonBar.className = 'kb-hud-pylon-bar';
     pylonBar.setAttribute('data-kb-pylons-hud', 'true');
@@ -474,20 +483,20 @@ export class HudOverlay {
     pylonStolenBadge.className = 'kb-hud-pylon-stolen';
     pylonBar.append(pylonLabel, pylonPips, pylonStolenBadge);
 
-    // Big Bob Darkness HUD Pill (positioned cleanly under Boss HP bar)
+    // Big Bob Darkness Lamp tracker: slim pip strip flush beneath the Boss HP bar
     const darknessBox = document.createElement('div');
     darknessBox.className = 'kb-hud-darkness';
     darknessBox.setAttribute('data-kb-darkness-hud', 'true');
     const darknessText = document.createElement('span');
     darknessText.className = 'kb-hud-darkness-text';
-    darknessText.textContent = 'DARKNESS ACTIVE — CHARGE LAMPS!';
+    darknessText.textContent = 'DARKNESS — LIGHT THE LAMPS';
     const darknessMeta = document.createElement('div');
     darknessMeta.className = 'kb-hud-darkness-meta';
     const darknessPips = document.createElement('div');
     darknessPips.className = 'kb-hud-darkness-pips';
     const darknessCount = document.createElement('span');
     darknessCount.className = 'kb-hud-darkness-count';
-    darknessCount.textContent = '0/6 LAMPS';
+    darknessCount.textContent = '0/6';
     darknessMeta.append(darknessPips, darknessCount);
     darknessBox.append(darknessText, darknessMeta);
 
@@ -654,6 +663,7 @@ export class HudOverlay {
     this.bossName = bossName;
     this.bossHpText = bossHpText;
     this.bossFill = bossFill;
+    this.bossBadge = bossBadge;
     this.pylonBar = pylonBar;
     this.pylonLabel = pylonLabel;
     this.pylonPips = pylonPips;
@@ -826,7 +836,13 @@ export class HudOverlay {
       if (text !== this.lastBannerText) {
         this.lastBannerText = text;
         this.bannerBox.textContent = text;
-        this.bannerBox.classList.toggle('is-active', text.length > 0);
+        // Compact 1-line toast that auto-fades (CSS) instead of a permanent tall banner.
+        // Restart the fade animation on every new message.
+        this.bannerBox.classList.remove('is-active');
+        if (text.length > 0) {
+          void this.bannerBox.offsetWidth;
+          this.bannerBox.classList.add('is-active');
+        }
       }
     }
 
@@ -862,6 +878,8 @@ export class HudOverlay {
     this.lastItemSig = '';
     this.lastPylonSig = '';
     this.lastDarknessSig = '';
+    this.lastBossBadge = '';
+    this.lastBannerText = '';
     this.activeInteractLabel = null;
   }
 
@@ -1083,11 +1101,40 @@ export class HudOverlay {
 
     this.bossBox.classList.add('is-active');
     const def = catalog.enemies.find((e) => e.id === boss.enemyId);
-    const roleLabel = boss.role.replace('_', ' ').toUpperCase();
-    this.bossName.textContent = `${def?.displayName ?? boss.enemyId} [${roleLabel}]`;
+    this.bossName.textContent = def?.displayName ?? boss.enemyId;
     this.bossHpText.textContent = `${formatCompact(Math.ceil(boss.hp))} / ${formatCompact(Math.ceil(boss.maxHp))}`;
     const pct = boss.maxHp > 0 ? Math.max(0, Math.min(100, (boss.hp / boss.maxHp) * 100)) : 0;
     this.bossFill.style.width = `${pct.toFixed(1)}%`;
+
+    // Inline phase / shield badge (replaces the old stacked "[ROLE]" title + tall banner rows)
+    if (this.bossBadge) {
+      let shielded = false;
+      if (boss.role === 'final_boss') {
+        for (let i = 0; i < state.pylons.length; i++) {
+          const py = state.pylons[i]!;
+          if (py.active && !py.cleansed) {
+            shielded = true;
+            break;
+          }
+        }
+      }
+      const roleLabel = boss.role.replace('_', ' ').toUpperCase();
+      const badge = shielded
+        ? 'SHIELDED'
+        : state.darknessActive && boss.id === state.bigBobId
+          ? 'DARKNESS'
+          : boss.phaseIndex > 0
+            ? `${roleLabel} • PH ${boss.phaseIndex + 1}`
+            : roleLabel;
+      if (badge !== this.lastBossBadge) {
+        this.lastBossBadge = badge;
+        this.bossBadge.textContent = badge;
+        this.bossBadge.setAttribute(
+          'data-kb-badge-kind',
+          shielded ? 'shield' : badge === 'DARKNESS' ? 'darkness' : 'role',
+        );
+      }
+    }
   }
 
   private updatePylonHud(state: Readonly<SimState>): void {
@@ -1154,7 +1201,7 @@ export class HudOverlay {
 
     const litCount = lamps.filter((l) => l.lit).length;
     const total = lamps.length;
-    this.darknessCount.textContent = total > 0 ? `${litCount}/${total} LAMPS` : 'FIND LAMPS';
+    this.darknessCount.textContent = total > 0 ? `${litCount}/${total}` : 'FIND LAMPS';
 
     this.darknessPips.replaceChildren();
     for (let i = 0; i < total; i++) {

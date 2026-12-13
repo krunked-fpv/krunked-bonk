@@ -463,6 +463,8 @@ export class MenusOverlay {
     return this.banishArmed;
   }
 
+  /** Set by the Title "CHALLENGES" entry so the Fighter & Arena screen lands focus on the challenge picker. */
+  private pendingChallengeFocus = false;
   private togglerOpen = false;
   private togglerTab: 'weapon' | 'tome' | 'item' = 'weapon';
   private togglerNotice = '';
@@ -674,17 +676,30 @@ export class MenusOverlay {
   // 1. TITLE SCREEN (HERO SHOWCASE DOCK)
   // --------------------------------------------------------------------------
   private renderTitle(view: MenusViewState): HTMLElement {
+    // Transparent hero layout: emblem + menu column on the left, utility strip in the
+    // bottom corner, so the live 3D hero + tower vista stays the star of the screen.
     const panel = document.createElement('div');
-    panel.className = 'kb-panel--gothic kb-title-screen';
+    panel.className = 'kb-title-screen';
+
+    const column = document.createElement('div');
+    column.className = 'kb-title-column';
 
     const brand = document.createElement('div');
     brand.className = 'kb-title-brand';
-    const crest = createSvgIcon(getBrandCrestSvg(58), 'kb-title-crest');
+    const crest = createSvgIcon(getBrandCrestSvg(64), 'kb-title-crest');
     const brandText = document.createElement('div');
     brandText.className = 'kb-title-brand-text';
     const logo = document.createElement('h1');
     logo.className = 'kb-logo';
-    logo.textContent = GAME_TITLE;
+    logo.setAttribute('aria-label', GAME_TITLE);
+    const splitAt = GAME_TITLE.indexOf('BONK') > 0 ? GAME_TITLE.indexOf('BONK') : GAME_TITLE.length;
+    const logoTop = document.createElement('span');
+    logoTop.className = 'kb-logo-top';
+    logoTop.textContent = GAME_TITLE.slice(0, splitAt);
+    const logoBottom = document.createElement('span');
+    logoBottom.className = 'kb-logo-bottom';
+    logoBottom.textContent = GAME_TITLE.slice(splitAt);
+    logo.append(logoTop, logoBottom);
     const sub = document.createElement('p');
     sub.className = 'kb-logo-sub';
     sub.textContent = '3D KINETIC HORDE SURVIVOR';
@@ -763,69 +778,94 @@ export class MenusOverlay {
     const questsLabel =
       claimableCount > 0
         ? `QUESTS (${claimableCount}!)`
-        : `QUESTS (${view.save.claimedQuests.length}/${view.catalog.quests.length})`;
+        : `QUESTS ${view.save.claimedQuests.length}/${view.catalog.quests.length}`;
+    const challengesDone = view.save.completedChallenges.length;
 
     secondaryNav.append(
       this.makeButton(
         'FIGHTERS',
         'title-chars',
-        '',
+        'kb-btn--menu',
         () => this.callbacks.onOpenCharacters(),
         'fighters',
       ),
       this.makeButton(
-        questsLabel,
-        'title-quests',
-        claimableCount > 0 ? 'kb-btn--accent' : '',
-        () => this.callbacks.onOpenQuests?.(),
-        'quests',
-      ),
-      this.makeButton(
-        `SHOP (${view.save.silver}S)`,
+        `SHOP • ${view.save.silver}S`,
         'title-shop',
-        '',
+        'kb-btn--menu',
         () => this.callbacks.onOpenShop(),
         'shop',
       ),
       this.makeButton(
+        questsLabel,
+        'title-quests',
+        claimableCount > 0 ? 'kb-btn--menu kb-btn--accent' : 'kb-btn--menu',
+        () => this.callbacks.onOpenQuests?.(),
+        'quests',
+      ),
+      this.makeButton(
+        view.catalog.challenges.length > 0
+          ? `CHALLENGES ${challengesDone}/${view.catalog.challenges.length}`
+          : 'CHALLENGES',
+        'title-challenges',
+        'kb-btn--menu',
+        () => {
+          // Challenge picker lives on the Fighter & Arena screen: jump straight to it.
+          this.pendingChallengeFocus = true;
+          this.callbacks.onOpenCharacters();
+        },
+        'star',
+      ),
+      this.makeButton(
         'OPTIONS',
         'title-options',
-        '',
+        'kb-btn--menu',
         () => this.callbacks.onOpenOptions(),
         'settings',
       ),
     );
 
     nav.append(playBtn, secondaryNav);
+    column.append(brand, nav, statusRow);
 
-    // Custom Pack Loader + Live Art Source Toggle
+    // Low-profile bottom-corner utility strip: Custom Pack loader + live Art source toggle
+    const utility = document.createElement('div');
+    utility.className = 'kb-title-utility';
+
+    const hints = document.createElement('div');
+    hints.className = 'kb-hint-bar kb-title-hints';
+    hints.textContent = deviceHintText(view.activeDevice, view.gamepadProfile);
+
     const packRow = document.createElement('div');
     packRow.className = 'kb-pack-row';
 
     const loadPackBtn = this.makeButton(
       view.customPackLoaded ? 'RELOAD PACK' : 'CUSTOM PACK',
       'title-load-pack',
-      'kb-btn--sm kb-btn--ghost',
+      'kb-btn--sm kb-btn--ghost kb-btn--utility',
       () => this.callbacks.onLoadCustomPack(),
       'pack',
     );
+    loadPackBtn.title = 'Load a local custom art/audio pack folder or manifest.json';
 
     const usingCustom = Boolean(view.save.customPackEnabled && view.customPackLoaded);
     const artToggleBtn = this.makeButton(
       usingCustom ? 'ART: CUSTOM' : 'ART: BUILT-IN',
       'title-toggle-pack',
-      usingCustom ? 'kb-btn--sm kb-btn--accent' : 'kb-btn--sm kb-btn--ghost',
+      usingCustom
+        ? 'kb-btn--sm kb-btn--accent kb-btn--utility'
+        : 'kb-btn--sm kb-btn--ghost kb-btn--utility',
       () => this.callbacks.onToggleCustomPack(!view.save.customPackEnabled),
     );
     artToggleBtn.setAttribute('data-kb-art-toggle', usingCustom ? 'custom' : 'builtin');
+    artToggleBtn.title = usingCustom
+      ? 'Using custom pack art — click to USE BUILT-IN ART'
+      : 'Using built-in art — click to USE CUSTOM PACK';
 
     packRow.append(loadPackBtn, artToggleBtn);
+    utility.append(hints, packRow);
 
-    const hints = document.createElement('div');
-    hints.className = 'kb-hint-bar kb-title-hints';
-    hints.textContent = deviceHintText(view.activeDevice, view.gamepadProfile);
-
-    panel.append(brand, statusRow, nav, packRow, hints);
+    panel.append(column, utility);
     return panel;
   }
 
@@ -834,7 +874,9 @@ export class MenusOverlay {
   // --------------------------------------------------------------------------
   private renderCharacterAndMapSelect(view: MenusViewState): HTMLElement {
     const modal = document.createElement('div');
-    modal.className = 'kb-panel--gothic kb-modal kb-modal--wide';
+    modal.className = 'kb-panel--gothic kb-modal kb-modal--wide kb-modal--select';
+    const focusChallenges = this.pendingChallengeFocus;
+    this.pendingChallengeFocus = false;
 
     const unlockedChars = new Set(view.save.unlockedCharacters);
     const unlockedCount = view.catalog.characters.filter(
@@ -861,10 +903,18 @@ export class MenusOverlay {
       unlockBadge.textContent = 'UNLOCK ALL';
       badgeWrap.appendChild(unlockBadge);
     }
+    const backBtn = this.makeButton(
+      'BACK',
+      'select-back',
+      'kb-btn--sm',
+      () => this.callbacks.onBackToTitle(),
+      'back',
+    );
+    badgeWrap.appendChild(backBtn);
     header.append(title, badgeWrap);
 
     const body = document.createElement('div');
-    body.className = 'kb-modal-body kb-modal-body--compact';
+    body.className = 'kb-modal-body kb-modal-body--compact kb-select-body';
 
     const layout = document.createElement('div');
     layout.className = 'kb-select-layout';
@@ -888,7 +938,7 @@ export class MenusOverlay {
         view.settings.unlockAll || ch.unlockedByDefault || unlockedChars.has(ch.id);
       const isSelected = ch.id === selectedCharDef?.id;
       const card = this.renderCharacterCard(ch, view.catalog, isSelected, unlocked);
-      if (isSelected && unlocked) {
+      if (isSelected && unlocked && !focusChallenges) {
         card.setAttribute('data-kb-focus-default', 'true');
       }
       charGrid.appendChild(card);
@@ -1046,6 +1096,10 @@ export class MenusOverlay {
       }
     }
 
+    // Right column: dedicated always-visible ARENA dock (maps + tier + challenges + START RUN)
+    const arenaCol = document.createElement('div');
+    arenaCol.className = 'kb-arena-column';
+
     // Map Selector: All 3 active biomes + FinalBossMap (when unlocked or unlockAll)
     const mapHeading = document.createElement('div');
     mapHeading.className = 'kb-section-label';
@@ -1067,18 +1121,40 @@ export class MenusOverlay {
     for (const m of selectableMaps) {
       const mapUnlocked = view.settings.unlockAll || m.unlockedByDefault || unlockedMaps.has(m.id);
       const isSelected = m.id === activeMap?.id;
-      const label = mapUnlocked
-        ? `${m.displayName}${isSelected ? ' ★' : ''}`
-        : `${m.displayName} [LOCK]`;
-      const btn = this.makeButton(
-        label,
-        `map-${m.id}`,
-        isSelected ? 'kb-btn--sm kb-btn--accent' : 'kb-btn--sm',
-        () => this.callbacks.onSelectMap(m.id),
-      );
-      btn.disabled = !mapUnlocked;
-      btn.title = m.description;
-      mapGrid.appendChild(btn);
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'kb-map-card';
+      if (isSelected) card.classList.add('is-selected');
+      if (!mapUnlocked) card.classList.add('is-locked');
+      card.disabled = !mapUnlocked;
+      card.title = m.description;
+      card.setAttribute('data-kb-focus', 'true');
+      card.setAttribute('data-kb-focus-id', `map-${m.id}`);
+      card.setAttribute('data-kb-map', m.id);
+
+      const swatch = document.createElement('span');
+      swatch.className = 'kb-map-swatch';
+      swatch.setAttribute('aria-hidden', 'true');
+      const mapText = document.createElement('span');
+      mapText.className = 'kb-map-text';
+      const mapName = document.createElement('span');
+      mapName.className = 'kb-map-name';
+      mapName.textContent = shortMapName(m.id);
+      const mapSub = document.createElement('span');
+      mapSub.className = 'kb-map-sub';
+      mapSub.textContent = mapUnlocked ? m.displayName : 'LOCKED';
+      mapText.append(mapName, mapSub);
+      card.append(swatch, mapText);
+      if (isSelected) {
+        const check = document.createElement('span');
+        check.className = 'kb-map-check';
+        check.textContent = '✓';
+        card.appendChild(check);
+      }
+      card.addEventListener('click', () => {
+        if (mapUnlocked) this.callbacks.onSelectMap(m.id);
+      });
+      mapGrid.appendChild(card);
     }
 
     const mapDesc = document.createElement('div');
@@ -1099,14 +1175,15 @@ export class MenusOverlay {
       const btn = this.makeButton(
         `TIER ${t}`,
         `tier-${t}`,
-        isSelected ? 'kb-btn--sm kb-btn--primary' : 'kb-btn--sm',
+        isSelected ? 'kb-btn--sm kb-btn--tier is-selected' : 'kb-btn--sm kb-btn--tier',
         () => this.callbacks.onSelectMapTier(t),
       );
+      btn.setAttribute('data-kb-tier', String(t));
       btn.disabled = !supported;
       tierRow.appendChild(btn);
     }
 
-    inspector.append(mapHeading, mapGrid, mapDesc, tierHeading, tierRow);
+    arenaCol.append(mapHeading, mapGrid, mapDesc, tierHeading, tierRow);
 
     // Challenges Selector List (Name + Rules Badges + Silver Multiplier)
     if (view.catalog.challenges.length > 0) {
@@ -1151,31 +1228,29 @@ export class MenusOverlay {
         );
       }
 
-      inspector.append(chHeading, chList);
+      if (focusChallenges) {
+        const target =
+          chList.querySelector<HTMLElement>('.kb-challenge-row.is-selected') ??
+          chList.querySelector<HTMLElement>('.kb-challenge-row');
+        target?.setAttribute('data-kb-focus-default', 'true');
+      }
+
+      arenaCol.append(chHeading, chList);
     }
 
-    layout.append(charWrap, inspector);
-    body.appendChild(layout);
-
-    const footer = document.createElement('div');
-    footer.className = 'kb-modal-footer';
-    const backBtn = this.makeButton(
-      'BACK',
-      'select-back',
-      '',
-      () => this.callbacks.onBackToTitle(),
-      'back',
-    );
     const startBtn = this.makeButton(
       'START RUN',
       'select-start',
-      'kb-btn--primary',
+      'kb-btn--primary kb-btn--start',
       () => this.callbacks.onStartRun(),
       'play',
     );
-    footer.append(backBtn, startBtn);
+    arenaCol.appendChild(startBtn);
 
-    modal.append(header, body, footer);
+    layout.append(charWrap, inspector, arenaCol);
+    body.appendChild(layout);
+
+    modal.append(header, body);
     return modal;
   }
 

@@ -1356,7 +1356,9 @@ export class EntityInstancer {
     rig.root.scale.setScalar(scale);
     rig.leftArm.rotation.x = Math.sin(timeSec * 4.2 + entityId) * 0.52;
     rig.rightArm.rotation.x = -Math.sin(timeSec * 4.2 + entityId) * 0.52;
-    let flashScale = 1.0;
+    // Sprint 3B parity: every boss rig (Big Bob, Ent stages, Pharaoh stages) uses the FinalBoss-style short
+    // quadratic glint capped at ~14% white so constant aura/DoT ticks never wash the silhouette out.
+    let flashScale = 0.14;
     if (rig.kind === 'FinalBoss') {
       // Heavy, deliberate sovereign gait (no bouncy stomp), slow menacing arm sway & levitating crown
       const sway = Math.sin(timeSec * 2.3 + entityId);
@@ -1385,7 +1387,7 @@ export class EntityInstancer {
     }
 
     const flash = flashRem > 0 ? Math.min(1, flashRem * 10) : 0;
-    const armorFlash = rig.kind === 'FinalBoss' ? flash * flash * flashScale : flash * flashScale;
+    const armorFlash = flash * flash * flashScale;
     const shieldMat = rig.shieldDome ? (rig.shieldDome.material as THREE.ShaderMaterial) : null;
     for (let m = 0; m < rig.toonMaterials.length; m++) {
       const mat = rig.toonMaterials[m]!;
