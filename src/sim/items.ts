@@ -100,10 +100,11 @@ export function grantPlayerItem(
     state.player.items.push(existing);
   }
 
-  // Quest keys immediately update player key flags
+  // Quest keys immediately update player key flags (Crypt unlock still requires Crypt Escape pressure plates)
   if (canonical === 'CryptKey') {
     state.player.hasCryptKey = true;
-    state.cryptUnlocked = true;
+  } else if (canonical === 'CageKey') {
+    state.player.hasCageKey = true;
   }
 
   recalcStats?.();

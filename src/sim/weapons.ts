@@ -275,6 +275,21 @@ export function handleEnemyDeath(
     state.activeBannerText = 'CRYPT KEY DROPPED! UNLOCK THE CRYPT TO FACE BIG BOB!';
   }
 
+  // Forest Golden Cage Key drop for the Monke Cage encounter!
+  if (
+    state.mapId === 'Forest' &&
+    !state.player.hasCageKey &&
+    !state.monkeCageOpened &&
+    !state.pickups.some((pk) => pk.kind === 'cage_key')
+  ) {
+    const guaranteedDrop =
+      enemy.isElite || enemy.role === 'elite' || enemy.isBoss || enemy.role === 'miniboss';
+    if (guaranteedDrop || rng() < 0.05) {
+      spawnLootPickup(state, 'cage_key', enemy.pos, 1, rng);
+      state.activeBannerText = 'GOLDEN CAGE KEY DROPPED! FIND THE MONKE CAGE IN THE FOREST!';
+    }
+  }
+
   // Rare powerup / health drops boosted slightly by Luck
   const dropRoll = rng();
   const luckBonus = Math.min(0.04, Math.max(0, state.player.stats.Luck) * 0.015);
@@ -508,14 +523,37 @@ function spawnPoisonFlaskPool(
   });
 }
 
+function resolveManualAimDirection(
+  state: Readonly<SimState>,
+  input: Readonly<InputFrame>,
+  eyePos: Readonly<Vec3>,
+  maxRange: number,
+): Vec3 | null {
+  if (input.fireHeld) {
+    return computeForwardFromLook(input.lookYaw, input.lookPitch);
+  }
+  if (state.autoFireAimWeapons) {
+    const target = findNearestLivingEnemy(state, eyePos, maxRange);
+    if (!target) return null;
+    const dx = target.pos.x - eyePos.x;
+    const dy = target.pos.y + target.height * 0.55 - eyePos.y;
+    const dz = target.pos.z - eyePos.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    return { x: dx / len, y: dy / len, z: dz / len };
+  }
+  return null;
+}
+
 function fireSingleRevolverShot(
   state: SimState,
   def: WeaponDef,
   scaledDamage: number,
   rng: () => number,
   events: SimEvent[],
+  slot?: SimState['player']['weapons'][number],
 ): void {
   const player = state.player;
+  const ub = slot?.upgradeBonuses;
   const origin: Vec3 = { x: player.pos.x, y: player.pos.y + 1.45, z: player.pos.z };
   const effectiveRange = def.range * Math.max(0.5, player.stats.AttackRange);
   const target = findNearestLivingEnemy(state, origin, effectiveRange);
@@ -533,7 +571,7 @@ function fireSingleRevolverShot(
   const sinS = Math.sin(spread);
   const rx = dir.x * cosS - dir.z * sinS;
   const rz = dir.x * sinS + dir.z * cosS;
-  const spd = def.speed * Math.max(0.4, player.stats.ProjectileSpeed);
+  const spd = def.speed * Math.max(0.4, player.stats.ProjectileSpeed + (ub?.projectileSpeed ?? 0));
 
   state.projectiles.push({
     id: state.nextEntityId++,
@@ -542,15 +580,17 @@ function fireSingleRevolverShot(
     pos: { ...origin },
     prevPos: { ...origin },
     vel: { x: rx * spd, y: dir.y * spd, z: rz * spd },
-    radius: def.areaRadius * Math.max(0.5, player.stats.AreaSize),
+    radius: def.areaRadius * Math.max(0.5, player.stats.AreaSize + (ub?.areaSize ?? 0)),
     damage: scaledDamage,
     element: def.element,
-    knockback: def.knockback,
+    knockback: def.knockback * Math.max(0.25, 1 + (ub?.knockback ?? 0)),
     critBonus: def.critChance,
-    bouncesLeft: def.bounces + Math.max(0, Math.floor(player.stats.ProjectileBounces)),
-    pierceLeft: def.pierce + Math.max(0, Math.floor(player.stats.ProjectilePierce)),
+    bouncesLeft:
+      def.bounces + Math.max(0, Math.floor(player.stats.ProjectileBounces)) + Math.max(0, Math.floor(ub?.bounces ?? 0)),
+    pierceLeft:
+      def.pierce + Math.max(0, Math.floor(player.stats.ProjectilePierce)) + Math.max(0, Math.floor(ub?.pierce ?? 0)),
     lifeSec: 0,
-    maxLifeSec: def.durationSec * Math.max(0.4, player.stats.Duration),
+    maxLifeSec: def.durationSec * Math.max(0.4, player.stats.Duration + (ub?.duration ?? 0)),
     procCoefficient: def.procCoefficient,
     homingTargetId: null,
     hitEntityIds: [],
@@ -589,7 +629,7 @@ function pointToSegmentDistSqXZ(
 function fireWeaponById(
   state: SimState,
   catalog: Readonly<GameCatalog>,
-  def: WeaponDef,
+  rawDef: WeaponDef,
   slot: SimState['player']['weapons'][number],
   input: Readonly<InputFrame>,
   terrain: ITerrainSampler,
@@ -599,20 +639,31 @@ function fireWeaponById(
 ): boolean {
   const player = state.player;
   const stats = player.stats;
-  const scaledDamage = def.baseDamage + def.damagePerLevel * Math.max(0, slot.level - 1);
-  const projCount = Math.max(1, def.projectiles + Math.max(0, Math.floor(stats.ProjectileCount)));
-  const areaMult = Math.max(0.4, stats.AreaSize);
-  const durMult = Math.max(0.4, stats.Duration);
+  const ub = slot.upgradeBonuses;
+  const bonusProj = Math.max(0, Math.floor(ub?.projectiles ?? 0));
+  const def: WeaponDef = ub
+    ? {
+        ...rawDef,
+        bounces: rawDef.bounces + Math.max(0, Math.floor(ub.bounces ?? 0)),
+        pierce: rawDef.pierce + Math.max(0, Math.floor(ub.pierce ?? 0)),
+        knockback: rawDef.knockback * Math.max(0.25, 1 + (ub.knockback ?? 0)),
+      }
+    : rawDef;
+  const scaledDamage = def.baseDamage + def.damagePerLevel * Math.max(0, slot.level - 1) + (ub?.damage ?? 0);
+  const projCount = Math.max(1, def.projectiles + Math.max(0, Math.floor(stats.ProjectileCount)) + bonusProj);
+  const areaMult = Math.max(0.4, stats.AreaSize + (ub?.areaSize ?? 0));
+  const durMult = Math.max(0.4, stats.Duration + (ub?.duration ?? 0));
   const rangeMult = Math.max(0.5, stats.AttackRange);
-  const spdMult = Math.max(0.4, stats.ProjectileSpeed);
+  const spdMult = Math.max(0.4, stats.ProjectileSpeed + (ub?.projectileSpeed ?? 0));
   const origin: Vec3 = { x: player.pos.x, y: player.pos.y + 1.4, z: player.pos.z };
   const onKill = (e: EnemyState, exec: boolean, wid?: string) =>
     handleEnemyDeath(state, catalog, e, exec, wid, rng, events, recalcStats);
 
   // 1. Burst weapon (WeaponRevolver)
   if (def.id === 'WeaponRevolver' || (def.burstCount && def.burstCount > 1)) {
-    const totalShots = Math.max(def.burstCount ?? 6, def.projectiles) + Math.max(0, Math.floor(stats.ProjectileCount));
-    fireSingleRevolverShot(state, def, scaledDamage, rng, events);
+    const totalShots =
+      Math.max(def.burstCount ?? 6, def.projectiles) + Math.max(0, Math.floor(stats.ProjectileCount)) + bonusProj;
+    fireSingleRevolverShot(state, rawDef, scaledDamage, rng, events, slot);
     slot.burstRemaining = Math.max(0, totalShots - 1);
     slot.burstTimer = def.burstIntervalSec ?? 0.07;
     return true;
@@ -1414,11 +1465,12 @@ function fireWeaponById(
     return true;
   }
 
-  // 18. WeaponShotgun — 5-pellet manual crosshair close-range blast!
+  // 18. WeaponShotgun — 5-pellet manual crosshair close-range blast (or auto-fire fallback when enabled)!
   if (def.id === 'WeaponShotgun') {
-    const aimDir = computeForwardFromLook(input.lookYaw, input.lookPitch);
     const eyePos: Vec3 = { x: player.pos.x, y: player.pos.y + 1.6, z: player.pos.z };
-    const pellets = 5 + Math.max(0, Math.floor(stats.ProjectileCount));
+    const aimDir = resolveManualAimDirection(state, input, eyePos, def.range * rangeMult);
+    if (!aimDir) return false;
+    const pellets = 5 + Math.max(0, Math.floor(stats.ProjectileCount)) + bonusProj;
     const spd = def.speed * spdMult;
 
     for (let i = 0; i < pellets; i++) {
@@ -1441,7 +1493,7 @@ function fireWeaponById(
         element: def.element,
         knockback: def.knockback,
         critBonus: def.critChance,
-        bouncesLeft: Math.max(0, Math.floor(stats.ProjectileBounces)),
+        bouncesLeft: def.bounces + Math.max(0, Math.floor(stats.ProjectileBounces)),
         pierceLeft: def.pierce + Math.max(0, Math.floor(stats.ProjectilePierce)),
         lifeSec: 0,
         maxLifeSec: 0.45 * durMult,
@@ -1965,10 +2017,10 @@ function fireWeaponById(
 
     case 'beam':
     default: {
-      const aimDir = computeForwardFromLook(input.lookYaw, input.lookPitch);
-      if (!input.fireHeld && state.enemies.length === 0) return false;
-
       const eyePos: Vec3 = { x: player.pos.x, y: player.pos.y + 1.8, z: player.pos.z };
+      const aimDir = resolveManualAimDirection(state, input, eyePos, def.range * rangeMult);
+      if (!aimDir) return false;
+
       const speed = Math.max(60, def.speed) * spdMult;
       const pierceTotal = def.pierce + Math.max(0, Math.floor(stats.ProjectilePierce));
 
@@ -2060,8 +2112,9 @@ export function stepWeapons(
     if (slot.burstRemaining > 0) {
       slot.burstTimer -= dt;
       if (slot.burstTimer <= 0) {
-        const scaledDmg = def.baseDamage + def.damagePerLevel * Math.max(0, slot.level - 1);
-        fireSingleRevolverShot(state, def, scaledDmg, rng, events);
+        const scaledDmg =
+          def.baseDamage + def.damagePerLevel * Math.max(0, slot.level - 1) + (slot.upgradeBonuses?.damage ?? 0);
+        fireSingleRevolverShot(state, def, scaledDmg, rng, events, slot);
         slot.burstRemaining -= 1;
         slot.burstTimer = def.burstIntervalSec ?? 0.07;
       }
@@ -2073,7 +2126,8 @@ export function stepWeapons(
       if (fired) {
         const baseCd = def.cooldownSec > 0 ? def.cooldownSec : 0.24;
         const lvlCd = baseCd * Math.pow(Math.max(0.5, 1 - def.cooldownScalePerLevel), Math.max(0, slot.level - 1));
-        slot.cooldownTimer = computeEffectiveCooldown(lvlCd, stats.AttackSpeed, stats.CooldownReduction);
+        const slotCdr = slot.upgradeBonuses?.cooldownReduction ?? 0;
+        slot.cooldownTimer = computeEffectiveCooldown(lvlCd, stats.AttackSpeed, stats.CooldownReduction + slotCdr);
 
         dispatchItemTrigger(
           state,

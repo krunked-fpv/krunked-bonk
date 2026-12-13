@@ -15,6 +15,7 @@ import type {
   CameraMode,
   CharacterId,
   FpsCap,
+  GameCatalog,
   GamepadCalibration,
   GamepadProfile,
   GrassQuality,
@@ -27,6 +28,11 @@ import type {
   SaveData,
   ShopUpgradeId,
 } from '../contracts/index';
+import {
+  TOGGLER_MIN_ACTIVE_ITEMS,
+  TOGGLER_MIN_ACTIVE_TOMES,
+  TOGGLER_MIN_ACTIVE_WEAPONS,
+} from '../data/shop';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -178,6 +184,7 @@ function cloneSaveData(data: SaveData): SaveData {
     unlockedMaps: [...data.unlockedMaps],
     unlockedSkins: [...data.unlockedSkins],
     unlockedHats: [...data.unlockedHats],
+    disabledPoolIds: [...data.disabledPoolIds],
     completedChallenges: [...data.completedChallenges],
     questProgress: { ...data.questProgress },
     claimedQuests: [...data.claimedQuests],
@@ -273,6 +280,7 @@ export function sanitizeRenderSettings(raw: unknown): RenderSettings {
     audioMuted: boolOr(raw.audioMuted, d.audioMuted),
     mouseSensitivity: clampFinite(raw.mouseSensitivity, 0.1, 5.0, d.mouseSensitivity),
     invertMouseY: boolOr(raw.invertMouseY, d.invertMouseY),
+    autoFireAimWeapons: boolOr(raw.autoFireAimWeapons, d.autoFireAimWeapons),
     gamepad: sanitizeGamepadCalibration(raw.gamepad),
   };
 }
@@ -422,6 +430,7 @@ export function sanitizeSaveData(raw: unknown): SanitizeSaveResult {
     unlockedMaps,
     unlockedSkins: uniqueStringArray(raw.unlockedSkins, defaults.unlockedSkins),
     unlockedHats: uniqueStringArray(raw.unlockedHats, defaults.unlockedHats),
+    disabledPoolIds: uniqueStringArray(raw.disabledPoolIds, defaults.disabledPoolIds),
     completedChallenges: uniqueStringArray(raw.completedChallenges, defaults.completedChallenges),
     questProgress,
     claimedQuests: uniqueStringArray(raw.claimedQuests, defaults.claimedQuests),
@@ -805,6 +814,88 @@ export class SaveManager {
     this.applyUnlocks(unlocks);
     this.save();
     this.emit();
+  }
+
+  unlockCharacter(characterId: CharacterId): boolean {
+    if (!VALID_CHARACTERS.has(characterId)) return false;
+    if (this.data.unlockedCharacters.includes(characterId)) return false;
+    this.data.unlockedCharacters.push(characterId);
+    this.save();
+    this.emit();
+    return true;
+  }
+
+  togglePoolEntry(
+    entryId: string,
+    category: 'weapon' | 'tome' | 'item',
+    catalog: Readonly<GameCatalog>,
+  ): { ok: boolean; disabled: boolean; reason?: 'toggler_not_owned' | 'min_active_floor' } {
+    const togglerOwned = (this.data.shopLevels.Toggler ?? 0) >= 1 || this.data.settings.unlockAll;
+    if (!togglerOwned) {
+      return { ok: false, disabled: false, reason: 'toggler_not_owned' };
+    }
+
+    const currentlyDisabled = this.data.disabledPoolIds.includes(entryId);
+    if (currentlyDisabled) {
+      this.data.disabledPoolIds = this.data.disabledPoolIds.filter((id) => id !== entryId);
+      this.save();
+      this.emit();
+      return { ok: true, disabled: false };
+    }
+
+    // Enforce safe minimum active floor so level-up / chest / merchant pools can never stall empty
+    const unlockAll = this.data.settings.unlockAll;
+    let unlockedIds: string[];
+    let minFloor: number;
+    if (category === 'weapon') {
+      unlockedIds = catalog.weapons
+        .filter((w) => unlockAll || w.unlockedByDefault || this.data.unlockedWeapons.includes(w.id))
+        .map((w) => w.id);
+      minFloor = TOGGLER_MIN_ACTIVE_WEAPONS;
+    } else if (category === 'tome') {
+      unlockedIds = catalog.tomes
+        .filter((t) => unlockAll || t.unlockedByDefault || this.data.unlockedTomes.includes(t.id))
+        .map((t) => t.id);
+      minFloor = TOGGLER_MIN_ACTIVE_TOMES;
+    } else {
+      unlockedIds = catalog.items
+        .filter((it) => !it.isQuestItem && (unlockAll || it.unlockedByDefault || this.data.unlockedItems.includes(it.id)))
+        .map((it) => it.id);
+      minFloor = TOGGLER_MIN_ACTIVE_ITEMS;
+    }
+
+    const disabledSet = new Set(this.data.disabledPoolIds);
+    const activeCount = unlockedIds.filter((id) => !disabledSet.has(id)).length;
+    const effectiveFloor = Math.min(minFloor, unlockedIds.length);
+    if (activeCount - 1 < effectiveFloor) {
+      return { ok: false, disabled: false, reason: 'min_active_floor' };
+    }
+
+    this.data.disabledPoolIds.push(entryId);
+    this.save();
+    this.emit();
+    return { ok: true, disabled: true };
+  }
+
+  enableAllInPoolCategory(
+    category: 'weapon' | 'tome' | 'item',
+    catalog: Readonly<GameCatalog>,
+  ): number {
+    const categoryIds = new Set(
+      category === 'weapon'
+        ? catalog.weapons.map((w) => w.id)
+        : category === 'tome'
+          ? catalog.tomes.map((t) => t.id)
+          : catalog.items.filter((it) => !it.isQuestItem).map((it) => it.id),
+    );
+    const before = this.data.disabledPoolIds.length;
+    this.data.disabledPoolIds = this.data.disabledPoolIds.filter((id) => !categoryIds.has(id));
+    const reenabled = before - this.data.disabledPoolIds.length;
+    if (reenabled > 0) {
+      this.save();
+      this.emit();
+    }
+    return reenabled;
   }
 
   markChallengeCompleted(challengeId: string): void {

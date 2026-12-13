@@ -94,7 +94,7 @@ export function spawnEnemyEntity(
   const role: EnemyRole = opts?.roleOverride ?? def.role;
   const isBoss =
     role === 'stage_boss' || role === 'crypt_boss' || role === 'final_boss';
-  const isElite = Boolean(opts?.isElite && role === 'normal');
+  const isElite = Boolean(opts?.isElite && (role === 'normal' || role === 'elite'));
 
   const eliteHpMult = isElite ? 2.6 : 1.0;
   const eliteDmgMult = isElite ? 1.4 : 1.0;
@@ -311,7 +311,7 @@ export function triggerFinalSwarm(
   return steve;
 }
 
-function getContinuousPoolForTime(state: Readonly<SimState>): readonly string[] {
+export function getContinuousPoolForTime(state: Readonly<SimState>): readonly string[] {
   const minutes = state.simTimeSec / 60;
   if (state.finalSwarmActive) {
     const overtime = Math.max(0, state.simTimeSec - state.stageDurationSec);
@@ -323,22 +323,22 @@ function getContinuousPoolForTime(state: Readonly<SimState>): readonly string[] 
   if (state.mapId === 'Desert') {
     if (minutes < 1.5) return ['Mummy', 'SkeletonDusty', 'Tumblebone', 'Wisp'];
     if (minutes < 3.5) return ['Mummy', 'Scorpion', 'CactusShooter', 'ArmoredSkeletonDusty', 'Tumblebone'];
-    if (minutes < 6.0) return ['ScorpionMedium', 'MummyTank', 'CactusShooter', 'Scorpion', 'GoldenSkeleton'];
-    return ['MummyAncient', 'MummyTank', 'ScorpionMedium', 'CactusShooter', 'XpSkeleton'];
+    if (minutes < 6.0) return ['ScorpionMedium', 'MummyTank', 'CactusShooter', 'Scorpion', 'GoldenSkeleton', 'FrogBlue'];
+    return ['MummyAncient', 'MummyTank', 'ScorpionMedium', 'CactusShooter', 'XpSkeleton', 'FrogBlue', 'FrogRed'];
   }
 
   if (state.mapId === 'Graveyard') {
     if (minutes < 2.0) return ['Ghost', 'Zombie', 'Head', 'Skeleton'];
     if (minutes < 5.0) return ['Ghost', 'Ghoul', 'Zombie', 'GreaterGhost', 'ArmoredSkeleton'];
-    if (minutes < 10.0) return ['GreaterGhost', 'GhostPurple', 'Zombie', 'Head', 'GoldenSkeleton'];
-    return ['GhostPurple', 'GhostRed', 'GreaterGhost', 'ArmoredSkeleton', 'XpSkeleton'];
+    if (minutes < 10.0) return ['GreaterGhost', 'GhostPurple', 'Zombie', 'Head', 'GoldenSkeleton', 'FrogRed'];
+    return ['GhostPurple', 'GhostRed', 'GreaterGhost', 'ArmoredSkeleton', 'XpSkeleton', 'FrogRed'];
   }
 
   // Forest default
   if (minutes < 1.5) return ['Goblin', 'Slime', 'Bee'];
   if (minutes < 3.5) return ['Goblin', 'Skeleton', 'Slime', 'Ghoul', 'BoomerSpider'];
-  if (minutes < 6.0) return ['GoblinStrong', 'ArmoredSkeleton', 'Golem', 'BoomerSpider', 'FrogGreen'];
-  return ['GoblinTank', 'GoblinStrong', 'ArmoredSkeleton', 'Golem', 'GoldenSkeleton', 'XpSkeleton'];
+  if (minutes < 6.0) return ['GoblinStrong', 'ArmoredSkeleton', 'Golem', 'BoomerSpider', 'FrogGreen', 'FrogBlue'];
+  return ['GoblinTank', 'GoblinStrong', 'ArmoredSkeleton', 'Golem', 'GoldenSkeleton', 'XpSkeleton', 'FrogBlue', 'FrogRed'];
 }
 
 /**

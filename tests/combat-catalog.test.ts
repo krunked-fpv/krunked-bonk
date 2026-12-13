@@ -844,30 +844,35 @@ describe('All 12 interactables, Boss cycles & Challenges', () => {
     expect(totalReclaimedEvents).toBe(totalStolenEvents);
   });
 
-  it('triggers Big Bob Darkness Phase and shatters it by lighting all 4 Darkness Lamps', () => {
+  it('triggers Big Bob Darkness Phase at authoritative darknessLampSpots and shatters it by lighting all lamps', () => {
     const engine = createSimEngine();
     const state = engine.initRun({ seed: 720, characterId: 'Vlad', mapId: 'Graveyard', mapTier: 1 });
+    const terrain = engine.getTerrainSampler();
+    const expectedSpots = terrain.darknessLampSpots ?? [];
+    expect(expectedSpots.length).toBeGreaterThanOrEqual(4);
+
     engine.triggerBoss();
     const bob = state.enemies.find((e) => e.enemyId === 'GhostKing')!;
     expect(bob).toBeDefined();
 
-    // Drop Big Bob below 80% HP -> activates Darkness Phase + 4 lamps
+    // Drop Big Bob below 80% HP -> activates Darkness Phase + lamps at terrain.darknessLampSpots
     bob.hp = Math.round(bob.maxHp * 0.78);
-    stepBigBobEncounter(state, bob, engine.getTerrainSampler(), FIXED_DT, createRngCallback(state));
+    stepBigBobEncounter(state, bob, terrain, FIXED_DT, createRngCallback(state));
     expect(state.darknessActive).toBe(true);
-    expect(state.darknessLamps).toHaveLength(4);
+    expect(state.darknessLamps).toHaveLength(expectedSpots.length);
 
     // Invulnerable while Darkness is active
     expect(resolveDamage(state, bob, { baseDamage: 1000, element: 'Holy', procCoefficient: 1 }, () => 0.5).finalDamage).toBe(0);
 
     const hpPreShatter = bob.hp;
-    // Charge all 4 lamps by standing in each for 2.5s (126 ticks)
-    for (let i = 0; i < 4; i++) {
+    // Charge all lamps by standing in each for 2.5s (126 ticks)
+    const lampCount = state.darknessLamps.length;
+    for (let i = 0; i < lampCount; i++) {
       const lamp = state.darknessLamps[i];
       if (!lamp) break;
       engine.teleportPlayer(lamp.pos);
       for (let t = 0; t < 130 && state.darknessActive && !lamp.lit; t++) {
-        stepBigBobEncounter(state, bob, engine.getTerrainSampler(), FIXED_DT, createRngCallback(state));
+        stepBigBobEncounter(state, bob, terrain, FIXED_DT, createRngCallback(state));
       }
     }
 

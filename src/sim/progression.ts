@@ -7,12 +7,21 @@ import {
   type EStat,
   type GameCatalog,
   type InteractableState,
+  type ITerrainSampler,
+  type PlayerWeaponSlot,
   type Rarity,
+  type RunPoolFilterConfig,
   type ShopUpgradeId,
   type SimEvent,
   type SimState,
+  type WeaponUpgradeRoll,
 } from '../contracts/index';
 import { getItemById, resolveCanonicalItemId } from '../data/items';
+import {
+  TOGGLER_MIN_ACTIVE_ITEMS,
+  TOGGLER_MIN_ACTIVE_TOMES,
+  TOGGLER_MIN_ACTIVE_WEAPONS,
+} from '../data/shop';
 import { WEAPON_UPGRADE_POOLS } from '../data/weapons';
 import {
   dispatchItemTrigger,
@@ -23,6 +32,7 @@ import {
   removePlayerItemStack,
 } from './items';
 import { onPlayerLevelUpPassive } from './passives';
+import { sampleTerrainHeight } from './terrain';
 
 const PERMANENT_BUFF_SEC = 999999;
 
@@ -116,6 +126,222 @@ function rarityLevelBonus(rarity: Rarity): number {
   }
 }
 
+export interface ResolvedRunPools {
+  weapons: ReadonlySet<string>;
+  tomes: ReadonlySet<string>;
+  items: ReadonlySet<string>;
+}
+
+function resolveCategoryPool(
+  allIds: readonly { id: string; unlockedByDefault: boolean }[],
+  unlockedExtra: readonly string[] | undefined,
+  disabledSet: ReadonlySet<string>,
+  unlockAll: boolean,
+  applyToggler: boolean,
+  minActiveFloor: number,
+): Set<string> {
+  const unlockedSet = new Set<string>();
+  const extra = new Set(unlockedExtra ?? []);
+  const orderedUnlocked: string[] = [];
+
+  for (let i = 0; i < allIds.length; i++) {
+    const entry = allIds[i];
+    if (unlockAll || entry.unlockedByDefault || extra.has(entry.id)) {
+      unlockedSet.add(entry.id);
+      orderedUnlocked.push(entry.id);
+    }
+  }
+
+  if (!applyToggler || disabledSet.size === 0) {
+    return unlockedSet;
+  }
+
+  const active = new Set<string>();
+  const disabledOrdered: string[] = [];
+  for (let i = 0; i < orderedUnlocked.length; i++) {
+    const id = orderedUnlocked[i];
+    if (disabledSet.has(id)) {
+      disabledOrdered.push(id);
+    } else {
+      active.add(id);
+    }
+  }
+
+  // Enforce safe minimum active floor so level-up / chest / merchant rolls can never stall empty
+  const floor = Math.min(minActiveFloor, orderedUnlocked.length);
+  for (let i = 0; i < disabledOrdered.length && active.size < floor; i++) {
+    active.add(disabledOrdered[i]);
+  }
+  return active;
+}
+
+/**
+ * Resolves the active run pools for weapons, tomes, and items honoring:
+ * - `unlockedByDefault` + `save.unlockedWeapons/Tomes/Items`
+ * - Options `unlockAll` bypass
+ * - Meta Shop `Toggler` `disabledPoolIds` with safe minimum active floors
+ */
+export function resolveActiveRunPools(
+  catalog: Readonly<GameCatalog>,
+  poolFilter?: RunPoolFilterConfig | null,
+): ResolvedRunPools {
+  const nonQuestItems = catalog.items.filter((it) => !it.isQuestItem);
+  if (!poolFilter) {
+    return {
+      weapons: new Set(catalog.weapons.map((w) => w.id)),
+      tomes: new Set(catalog.tomes.map((t) => t.id)),
+      items: new Set(nonQuestItems.map((it) => it.id)),
+    };
+  }
+
+  const unlockAll = Boolean(poolFilter.unlockAll);
+  const applyToggler = Boolean(poolFilter.togglerOwned || unlockAll);
+  const disabledSet = new Set(poolFilter.disabledPoolIds ?? []);
+
+  return {
+    weapons: resolveCategoryPool(
+      catalog.weapons,
+      poolFilter.unlockedWeapons,
+      disabledSet,
+      unlockAll,
+      applyToggler,
+      TOGGLER_MIN_ACTIVE_WEAPONS,
+    ),
+    tomes: resolveCategoryPool(
+      catalog.tomes,
+      poolFilter.unlockedTomes,
+      disabledSet,
+      unlockAll,
+      applyToggler,
+      TOGGLER_MIN_ACTIVE_TOMES,
+    ),
+    items: resolveCategoryPool(
+      nonQuestItems,
+      poolFilter.unlockedItems,
+      disabledSet,
+      unlockAll,
+      applyToggler,
+      TOGGLER_MIN_ACTIVE_ITEMS,
+    ),
+  };
+}
+
+function formatWeaponUpgradeRollLabel(stat: EStat, delta: number, baseLabel: string): string {
+  const nounMatch = baseLabel.replace(/^[+-]?\d+(?:\.\d+)?%?\s*(?:s\s*)?/i, '').trim();
+  const noun = nounMatch.length > 0 ? nounMatch : stat;
+  if (stat === 'ProjectileCount' || stat === 'ProjectileBounces' || stat === 'ProjectilePierce') {
+    return `+${Math.max(1, Math.round(delta))} ${noun}`;
+  }
+  if (stat === 'DamageMultiplier') {
+    const val = Number.isInteger(delta) ? String(delta) : delta.toFixed(1);
+    return `+${val} ${noun}`;
+  }
+  if (stat === 'Duration' && baseLabel.includes('s ')) {
+    const val = Number.isInteger(delta) ? String(delta) : delta.toFixed(1);
+    return `+${val}s ${noun}`;
+  }
+  return `+${Math.round(delta * 100)}% ${noun}`;
+}
+
+/**
+ * Rolls 1–3 distinct multi-stat weapon upgrades from `WEAPON_UPGRADE_POOLS[weaponId]`
+ * scaled by draft rarity (+1 bonus roll if player owns Anvil).
+ */
+export function rollWeaponUpgradesFromPool(
+  weaponId: string,
+  rarity: Rarity,
+  anvilActive: boolean,
+  rng: () => number,
+): WeaponUpgradeRoll[] {
+  const pool = WEAPON_UPGRADE_POOLS[weaponId];
+  if (!pool || pool.length === 0) {
+    return [
+      {
+        stat: 'DamageMultiplier',
+        mode: 'flat',
+        delta: rarity === 'Legendary' ? 4 : rarity === 'Epic' ? 3 : 2,
+        label: `+${rarity === 'Legendary' ? 4 : rarity === 'Epic' ? 3 : 2} Base Damage`,
+      },
+    ];
+  }
+
+  const baseCount = rarity === 'Legendary' ? 3 : rarity === 'Epic' || rarity === 'Rare' ? 2 : 1;
+  const rollCount = Math.min(pool.length, baseCount + (anvilActive ? 1 : 0));
+  const scale = rarity === 'Legendary' ? 1.8 : rarity === 'Epic' ? 1.45 : rarity === 'Rare' ? 1.2 : 1.0;
+
+  const available = [...pool];
+  const rolls: WeaponUpgradeRoll[] = [];
+  for (let i = 0; i < rollCount && available.length > 0; i++) {
+    const idx = Math.floor(rng() * available.length) % available.length;
+    const [opt] = available.splice(idx, 1);
+    const isIntCount =
+      opt.stat === 'ProjectileCount' ||
+      opt.stat === 'ProjectileBounces' ||
+      opt.stat === 'ProjectilePierce';
+    const scaledDelta = isIntCount
+      ? Math.max(1, Math.round(opt.delta * (rarity === 'Legendary' ? 2 : 1)))
+      : Math.round(opt.delta * scale * 100) / 100;
+    rolls.push({
+      stat: opt.stat,
+      mode: opt.mode,
+      delta: scaledDelta,
+      label: formatWeaponUpgradeRollLabel(opt.stat, scaledDelta, opt.label),
+    });
+  }
+  return rolls;
+}
+
+/** Applies rolled `WEAPON_UPGRADE_POOLS` bonuses onto an equipped weapon slot. */
+export function applyWeaponUpgradeRolls(
+  slot: PlayerWeaponSlot,
+  rolls: readonly WeaponUpgradeRoll[],
+): void {
+  if (rolls.length === 0) return;
+  const bonuses = (slot.upgradeBonuses ??= {});
+  for (let i = 0; i < rolls.length; i++) {
+    const r = rolls[i];
+    switch (r.stat) {
+      case 'DamageMultiplier':
+        bonuses.damage = Math.round(((bonuses.damage ?? 0) + r.delta) * 100) / 100;
+        break;
+      case 'ProjectileCount':
+        bonuses.projectiles = (bonuses.projectiles ?? 0) + Math.max(1, Math.round(r.delta));
+        break;
+      case 'ProjectileBounces':
+        bonuses.bounces = (bonuses.bounces ?? 0) + Math.max(1, Math.round(r.delta));
+        break;
+      case 'ProjectilePierce':
+        bonuses.pierce = (bonuses.pierce ?? 0) + Math.max(1, Math.round(r.delta));
+        break;
+      case 'CritChance':
+        bonuses.critChance = Math.round(((bonuses.critChance ?? 0) + r.delta) * 1000) / 1000;
+        break;
+      case 'CritDamage':
+        bonuses.critDamage = Math.round(((bonuses.critDamage ?? 0) + r.delta) * 1000) / 1000;
+        break;
+      case 'AreaSize':
+        bonuses.areaSize = Math.round(((bonuses.areaSize ?? 0) + r.delta) * 1000) / 1000;
+        break;
+      case 'ProjectileSpeed':
+        bonuses.projectileSpeed = Math.round(((bonuses.projectileSpeed ?? 0) + r.delta) * 1000) / 1000;
+        break;
+      case 'Duration':
+        bonuses.duration = Math.round(((bonuses.duration ?? 0) + r.delta) * 1000) / 1000;
+        break;
+      case 'Knockback':
+        bonuses.knockback = Math.round(((bonuses.knockback ?? 0) + r.delta) * 1000) / 1000;
+        break;
+      case 'CooldownReduction':
+      case 'AttackSpeed':
+        bonuses.cooldownReduction = Math.round(((bonuses.cooldownReduction ?? 0) + r.delta) * 1000) / 1000;
+        break;
+      default:
+        bonuses.damage = Math.round(((bonuses.damage ?? 0) + r.delta) * 100) / 100;
+        break;
+    }
+  }
+}
+
 interface CandidateEntry {
   category: DraftOfferChoice['category'];
   refId: string;
@@ -132,15 +358,17 @@ function buildEligibleLevelUpCandidates(
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
   excludeRefIds?: ReadonlySet<string>,
+  poolFilter?: RunPoolFilterConfig | null,
 ): CandidateEntry[] {
   const player = state.player;
   const banished = new Set(state.banishedIds);
   const maxWeapons = getMaxWeaponSlots(shopLevels, challenge);
   const maxTomes = getMaxTomeSlots(shopLevels, challenge);
   const anvilActive = hasAnvil(player);
+  const activePools = resolveActiveRunPools(catalog, poolFilter);
   const candidates: CandidateEntry[] = [];
 
-  // 1. Eligible Weapons (honoring Pot max-level cap lift >20!)
+  // 1. Eligible Weapons (honoring Pot max-level cap lift >20 + unlock & Toggler pools!)
   for (let i = 0; i < catalog.weapons.length; i++) {
     const w = catalog.weapons[i];
     if (banished.has(w.id) || excludeRefIds?.has(w.id)) continue;
@@ -153,13 +381,13 @@ function buildEligibleLevelUpCandidates(
           refId: w.id,
           displayName: w.displayName,
           description: anvilActive
-            ? `Upgrade ${w.displayName}: +${w.damagePerLevel} dmg, faster cooldown + ANVIL BONUS STAT!`
-            : `Upgrade ${w.displayName}: +${w.damagePerLevel} base damage & faster cooldown.`,
+            ? `Upgrade ${w.displayName}: multi-stat weapon roll + ANVIL BONUS STAT!`
+            : `Upgrade ${w.displayName}: multi-stat weapon upgrade.`,
           nextLevel: owned.level + 1,
           weight: 14,
         });
       }
-    } else if (player.weapons.length < maxWeapons) {
+    } else if (player.weapons.length < maxWeapons && activePools.weapons.has(w.id)) {
       candidates.push({
         category: 'weapon',
         refId: w.id,
@@ -171,7 +399,7 @@ function buildEligibleLevelUpCandidates(
     }
   }
 
-  // 2. Eligible Tomes (honoring WizardsHat max-level cap lift >20!)
+  // 2. Eligible Tomes (honoring WizardsHat max-level cap lift >20 + unlock & Toggler pools!)
   for (let i = 0; i < catalog.tomes.length; i++) {
     const t = catalog.tomes[i];
     if (banished.has(t.id) || excludeRefIds?.has(t.id)) continue;
@@ -188,7 +416,7 @@ function buildEligibleLevelUpCandidates(
           weight: t.rarityWeight + 3,
         });
       }
-    } else if (player.tomes.length < maxTomes) {
+    } else if (player.tomes.length < maxTomes && activePools.tomes.has(t.id)) {
       candidates.push({
         category: 'tome',
         refId: t.id,
@@ -204,7 +432,7 @@ function buildEligibleLevelUpCandidates(
   if (candidates.length < 3) {
     for (let i = 0; i < catalog.items.length; i++) {
       const it = catalog.items[i];
-      if (it.isQuestItem) continue;
+      if (it.isQuestItem || !activePools.items.has(it.id)) continue;
       if (banished.has(it.id) || excludeRefIds?.has(it.id)) continue;
       candidates.push({
         category: 'item',
@@ -250,6 +478,7 @@ function materializeLevelUpChoice(
   const rarity = candidate.baseRarity ?? rollRarity(state.player.stats.Luck, rng);
   let nextLevel = candidate.nextLevel;
   let description = candidate.description;
+  let upgradeRolls: WeaponUpgradeRoll[] | undefined;
 
   if (candidate.category === 'weapon' && nextLevel !== undefined) {
     const def = catalog.weapons.find((w) => w.id === candidate.refId);
@@ -258,10 +487,14 @@ function materializeLevelUpChoice(
       const effMax = getEffectiveWeaponMaxLevel(state, def.maxLevel);
       const bonus = rarityLevelBonus(rarity);
       nextLevel = Math.min(effMax, owned.level + bonus);
+      const anvilActive = hasAnvil(state.player);
+      upgradeRolls = rollWeaponUpgradesFromPool(def.id, rarity, anvilActive, rng);
+      const rollSummary = upgradeRolls.map((r) => r.label).join(', ');
       const gained = nextLevel - owned.level;
-      if (gained > 1) {
-        description = `${rarity} Surge! Upgrades ${def.displayName} by +${gained} levels (Lv.${nextLevel})${hasAnvil(state.player) ? ' + Anvil Stat!' : '.'}`;
-      }
+      description =
+        gained > 1
+          ? `${rarity} Surge (+${gained} Lv -> Lv.${nextLevel}): ${rollSummary}${anvilActive ? ' + Anvil Stat!' : '.'}`
+          : `Lv.${nextLevel}: ${rollSummary}${anvilActive ? ' + Anvil Stat!' : '.'}`;
     }
   } else if (candidate.category === 'tome' && nextLevel !== undefined) {
     const def = catalog.tomes.find((t) => t.id === candidate.refId);
@@ -285,6 +518,7 @@ function materializeLevelUpChoice(
     description,
     rarity,
     nextLevel,
+    ...(upgradeRolls ? { upgradeRolls } : {}),
   };
 }
 
@@ -297,8 +531,9 @@ export function generateLevelUpOffer(
   rng: () => number,
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
 ): DraftOffer {
-  const pool = buildEligibleLevelUpCandidates(state, catalog, shopLevels, challenge);
+  const pool = buildEligibleLevelUpCandidates(state, catalog, shopLevels, challenge, undefined, poolFilter);
   const choices: DraftOfferChoice[] = [];
 
   for (let i = 0; i < 3; i++) {
@@ -377,9 +612,11 @@ export function generateMoaiItemOffer(
   state: Readonly<SimState>,
   catalog: Readonly<GameCatalog>,
   rng: () => number,
+  poolFilter?: RunPoolFilterConfig | null,
 ): DraftOffer {
+  const activeItems = resolveActiveRunPools(catalog, poolFilter).items;
   const pool = catalog.items.filter(
-    (it) => !it.isQuestItem && !state.banishedIds.includes(it.id),
+    (it) => !it.isQuestItem && activeItems.has(it.id) && !state.banishedIds.includes(it.id),
   );
   const chosenIds = new Set<string>();
   const choices: DraftOfferChoice[] = [];
@@ -428,11 +665,13 @@ export function generateShadyGuyOffer(
   catalog: Readonly<GameCatalog>,
   rng: () => number,
   shady?: InteractableState,
+  poolFilter?: RunPoolFilterConfig | null,
 ): DraftOffer {
   const minutes = state.simTimeSec / 60;
   const priceScale = 1 + 0.22 * minutes;
+  const activeItems = resolveActiveRunPools(catalog, poolFilter).items;
   const pool = catalog.items.filter(
-    (it) => !it.isQuestItem && !state.banishedIds.includes(it.id),
+    (it) => !it.isQuestItem && activeItems.has(it.id) && !state.banishedIds.includes(it.id),
   );
 
   // Reuse cached offerPayloadIds on the interactable if player stepped away & returned
@@ -588,6 +827,7 @@ export function checkAndTriggerLevelUp(
   recalcStats?: () => void,
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
 ): boolean {
   const player = state.player;
   if (player.dead || state.pendingOffer !== null || state.phase !== 'playing') {
@@ -622,7 +862,7 @@ export function checkAndTriggerLevelUp(
     events,
   );
 
-  state.pendingOffer = generateLevelUpOffer(state, catalog, rng, shopLevels, challenge);
+  state.pendingOffer = generateLevelUpOffer(state, catalog, rng, shopLevels, challenge, poolFilter);
   const fromPhase = state.phase;
   state.phase = 'level_up';
   events.push({
@@ -690,6 +930,7 @@ function applySpecialTomeEffect(
   tomeId: string,
   levelsGained: number,
   rng: () => number,
+  terrain?: ITerrainSampler,
 ): void {
   const count = Math.max(1, levelsGained);
   if (tomeId === 'TomeBalance') {
@@ -737,14 +978,21 @@ function applySpecialTomeEffect(
     for (let k = 0; k < count; k++) {
       const ang = rng() * Math.PI * 2;
       const dist = 5 + rng() * 6;
+      const rawPos = {
+        x: state.player.pos.x + Math.cos(ang) * dist,
+        y: state.player.pos.y,
+        z: state.player.pos.z + Math.sin(ang) * dist,
+      };
+      const clamped = terrain ? terrain.clampToArena(rawPos, 5) : rawPos;
+      const groundY = terrain ? sampleTerrainHeight(terrain, clamped.x, clamped.z) : state.player.pos.y;
       state.interactables.push({
         id: state.nextEntityId++,
         kind: 'Chest',
         variant: 'free',
         pos: {
-          x: state.player.pos.x + Math.cos(ang) * dist,
-          y: state.player.pos.y,
-          z: state.player.pos.z + Math.sin(ang) * dist,
+          x: clamped.x,
+          y: groundY,
+          z: clamped.z,
         },
         radius: 3.4,
         used: false,
@@ -852,6 +1100,8 @@ export function applyDraftChoice(
   recalcStats?: () => void,
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
+  terrain?: ITerrainSampler,
 ): boolean {
   const offer = state.pendingOffer;
   if (!offer) return false;
@@ -872,6 +1122,11 @@ export function applyDraftChoice(
       const existing = player.weapons.find((w) => w.weaponId === def.id);
       if (existing) {
         existing.level = Math.min(effMax, choice.nextLevel ?? existing.level + 1);
+        const rolls =
+          choice.upgradeRolls && choice.upgradeRolls.length > 0
+            ? choice.upgradeRolls
+            : rollWeaponUpgradesFromPool(def.id, choice.rarity, hasAnvil(player), rng);
+        applyWeaponUpgradeRolls(existing, rolls);
       } else {
         player.weapons.push({
           slotIndex: player.weapons.length,
@@ -881,6 +1136,7 @@ export function applyDraftChoice(
           burstRemaining: 0,
           burstTimer: 0,
           stolenByPylonId: null,
+          upgradeBonuses: {},
           totalDamage: 0,
           kills: 0,
         });
@@ -920,7 +1176,7 @@ export function applyDraftChoice(
           level: 1,
         });
       }
-      applySpecialTomeEffect(state, def.id, gained, rng);
+      applySpecialTomeEffect(state, def.id, gained, rng, terrain);
       break;
     }
 
@@ -980,7 +1236,7 @@ export function applyDraftChoice(
     to: 'playing',
   });
 
-  checkAndTriggerLevelUp(state, catalog, rng, events, recalcStats, shopLevels, challenge);
+  checkAndTriggerLevelUp(state, catalog, rng, events, recalcStats, shopLevels, challenge, poolFilter);
   return true;
 }
 
@@ -994,19 +1250,20 @@ export function rerollDraft(
   _events: SimEvent[],
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
 ): boolean {
   const offer = state.pendingOffer;
   if (!offer || !offer.canReroll || state.rerollsLeft <= 0) return false;
 
   state.rerollsLeft -= 1;
   if (offer.source === 'moai') {
-    state.pendingOffer = generateMoaiItemOffer(state, catalog, rng);
+    state.pendingOffer = generateMoaiItemOffer(state, catalog, rng, poolFilter);
   } else if (offer.source === 'shrine') {
     const isGolden = offer.title.includes('GOLDEN');
     const wrench = state.player.items.find((i) => i.itemId === 'Wrench')?.stacks ?? 0;
     state.pendingOffer = generateShrineOffer(state, rng, isGolden, wrench, 'shrine');
   } else {
-    state.pendingOffer = generateLevelUpOffer(state, catalog, rng, shopLevels, challenge);
+    state.pendingOffer = generateLevelUpOffer(state, catalog, rng, shopLevels, challenge, poolFilter);
   }
   return true;
 }
@@ -1022,6 +1279,7 @@ export function banishDraftChoice(
   _events: SimEvent[],
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
 ): boolean {
   const offer = state.pendingOffer;
   if (!offer || !offer.canBanish || state.banishesLeft <= 0) return false;
@@ -1034,7 +1292,7 @@ export function banishDraftChoice(
   state.banishesLeft -= 1;
 
   const existingIds = new Set(offer.choices.map((c) => c.refId));
-  const pool = buildEligibleLevelUpCandidates(state, catalog, shopLevels, challenge, existingIds);
+  const pool = buildEligibleLevelUpCandidates(state, catalog, shopLevels, challenge, existingIds, poolFilter);
   const replacement = pickWeightedCandidate(pool, rng);
 
   if (replacement) {
@@ -1066,6 +1324,7 @@ export function skipDraft(
   recalcStats?: () => void,
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
 ): boolean {
   const offer = state.pendingOffer;
   if (!offer || !offer.canSkip) return false;
@@ -1086,6 +1345,6 @@ export function skipDraft(
     to: 'playing',
   });
 
-  checkAndTriggerLevelUp(state, catalog, rng, events, recalcStats, shopLevels, challenge);
+  checkAndTriggerLevelUp(state, catalog, rng, events, recalcStats, shopLevels, challenge, poolFilter);
   return true;
 }

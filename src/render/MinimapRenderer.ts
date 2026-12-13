@@ -51,15 +51,6 @@ export class MinimapRenderer {
   private viewportH = 720;
   private dpr = 1;
 
-  private readonly handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.code === 'KeyM' && !e.repeat) {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      this.fullMapOpen = !this.fullMapOpen;
-      this.applyCanvasLayout();
-    }
-  };
-
   private readonly handleCanvasTap = (e: PointerEvent): void => {
     if (e.pointerType === 'touch' || this.fullMapOpen) {
       e.stopPropagation();
@@ -90,17 +81,11 @@ export class MinimapRenderer {
     if (this.canvas && this.canvas.parentElement !== container) {
       container.appendChild(this.canvas);
     }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('keydown', this.handleKeyDown);
-    }
     this.canvas?.addEventListener('pointerdown', this.handleCanvasTap);
     this.applyCanvasLayout();
   }
 
   public unmount(): void {
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('keydown', this.handleKeyDown);
-    }
     this.canvas?.removeEventListener('pointerdown', this.handleCanvasTap);
     if (this.canvas && this.canvas.parentElement) {
       this.canvas.parentElement.removeChild(this.canvas);
@@ -474,6 +459,15 @@ export class MinimapRenderer {
       const [sx, sy] = projectRadar(lamp.pos.x, lamp.pos.z);
       if (Math.hypot(sx - cx, sy - cy) > radarR - 3) continue;
       this.drawDiamondPin(ctx, sx, sy, pinR * 0.85, lamp.lit ? '#fde047' : '#8b7aad');
+    }
+
+    if (state.mapId === 'Graveyard' && state.player.hasCryptKey && !state.cryptUnlocked) {
+      for (let i = 0; i < state.cryptPressurePlates.length; i++) {
+        const plate = state.cryptPressurePlates[i]!;
+        const [sx, sy] = projectRadar(plate.pos.x, plate.pos.z);
+        if (Math.hypot(sx - cx, sy - cy) > radarR - 3) continue;
+        this.drawDiamondPin(ctx, sx, sy, pinR * 0.85, plate.activated ? '#4df5ff' : '#e879f9');
+      }
     }
 
     // Nearby Enemies & Active Bosses

@@ -1,5 +1,6 @@
 import type {
   ChallengeDef,
+  CharacterId,
   GameCatalog,
   InputFrame,
   InteractableKind,
@@ -10,6 +11,7 @@ import type {
   MapTier,
   PickupKind,
   PickupState,
+  RunPoolFilterConfig,
   ShopUpgradeId,
   SimEvent,
   SimState,
@@ -26,9 +28,11 @@ import {
   generateMoaiItemOffer,
   generateShadyGuyOffer,
   generateShrineOffer,
+  resolveActiveRunPools,
   rollRarity,
 } from './progression';
 import { spawnEnemyEntity, triggerStageBoss } from './spawner';
+import { sampleTerrainHeight } from './terrain';
 import { handleEnemyDeath } from './weapons';
 
 function distSqXZ(ax: number, az: number, bx: number, bz: number): number {
@@ -242,6 +246,31 @@ export function populateInitialInteractables(
     });
   }
 
+  // Forest signature quest encounter: Monke Cage (unlocked with Golden Cage Key; seed-derived placement)
+  if (state.mapId === 'Forest') {
+    const hashA = ((state.seed * 1664525 + 1013904223) >>> 0) / 0x100000000;
+    const hashB = (((state.seed ^ 0x9e3779b9) * 22695477 + 1) >>> 0) / 0x100000000;
+    const cageAngle = 0.72 + hashA * 1.1;
+    const cageDist = 42 + hashB * 18;
+    const cageClamped = terrain.clampToArena(
+      { x: Math.cos(cageAngle) * cageDist, y: 0, z: Math.sin(cageAngle) * cageDist },
+      8,
+    );
+    const cageY = sampleTerrainHeight(terrain, cageClamped.x, cageClamped.z);
+    state.interactables.push({
+      id: state.nextEntityId++,
+      kind: 'Chest',
+      variant: 'monke_cage',
+      pos: { x: cageClamped.x, y: cageY, z: cageClamped.z },
+      radius: 4.0,
+      used: false,
+      active: true,
+      chargeProgress: 0,
+      chargeDurationSec: 0,
+      costGold: 0,
+    });
+  }
+
   // Beacon spawns extra ChargeShrines for future stages
   const beaconStacks = getPlayerItemStacks(state.player, 'Beacon');
   for (let b = 0; b < beaconStacks; b++) {
@@ -290,9 +319,11 @@ function rollChestItem(
   catalog: Readonly<GameCatalog>,
   rng: () => number,
   minLuckBonus = 0,
+  poolFilter?: RunPoolFilterConfig | null,
 ): string | null {
+  const activeItems = resolveActiveRunPools(catalog, poolFilter).items;
   const pool = catalog.items.filter(
-    (it) => !it.isQuestItem && !state.banishedIds.includes(it.id),
+    (it) => !it.isQuestItem && activeItems.has(it.id) && !state.banishedIds.includes(it.id),
   );
   if (pool.length === 0) return null;
 
@@ -494,6 +525,8 @@ export function stepEncounters(
   recalcStats?: () => void,
   _shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
+  unlockedCharacters?: ReadonlySet<CharacterId> | null,
 ): void {
   if (state.phase !== 'playing' || state.player.dead) return;
 
@@ -524,7 +557,7 @@ export function stepEncounters(
     if (obj.used || !obj.active) continue;
 
     // Keep paid Chest gold cost dynamically scaled with run time
-    if (obj.kind === 'Chest' && obj.variant !== 'free') {
+    if (obj.kind === 'Chest' && obj.variant !== 'free' && obj.variant !== 'monke_cage') {
       const chestDef = defByKind.get('Chest');
       const base = chestDef?.baseGoldCost ?? 25;
       const scale = chestDef?.goldScalePerMinute ?? 0.35;
@@ -579,6 +612,73 @@ export function stepEncounters(
 
     switch (obj.kind) {
       case 'Chest': {
+        // Forest Monke Cage encounter (requires Golden Cage Key)
+        if (obj.variant === 'monke_cage') {
+          if (!player.hasCageKey) {
+            state.activeBannerText = 'MONKE CAGE LOCKED — DEFEAT FOREST ELITES FOR THE GOLDEN CAGE KEY!';
+            break;
+          }
+          obj.used = true;
+          obj.active = false;
+          state.monkeCageOpened = true;
+          state.summary.chestsOpened += 1;
+
+          const monkeAlreadyUnlocked =
+            state.characterId === 'Monke' || Boolean(unlockedCharacters?.has('Monke'));
+
+          if (monkeAlreadyUnlocked) {
+            // Grant grounded bonus free chest + permanent Jungle Blessing buff
+            const bonusPos = terrain.clampToArena({ x: obj.pos.x + 3.2, y: obj.pos.y, z: obj.pos.z + 1.8 }, 5);
+            const bonusY = sampleTerrainHeight(terrain, bonusPos.x, bonusPos.z);
+            state.interactables.push({
+              id: state.nextEntityId++,
+              kind: 'Chest',
+              variant: 'free',
+              pos: { x: bonusPos.x, y: bonusY, z: bonusPos.z },
+              radius: 3.4,
+              used: false,
+              active: true,
+              chargeProgress: 0,
+              chargeDurationSec: 0,
+              costGold: 0,
+            });
+            player.buffs.push({
+              id: `monke_cage_blessing:${obj.id}`,
+              remainingSec: 999999,
+              modifiers: [
+                { stat: 'DamageMultiplier', mult: 0.15, sourceId: 'MonkeCage' },
+                { stat: 'MoveSpeed', add: 0.12, sourceId: 'MonkeCage' },
+                { stat: 'Luck', flat: 0.15, sourceId: 'MonkeCage' },
+              ],
+            });
+            recalcStats?.();
+            state.activeBannerText = 'MONKE ALREADY FREE — BONUS FREE CHEST & JUNGLE BLESSING!';
+          } else {
+            player.silverEarned += Math.round(25 * Math.max(1, player.stats.SilverMultiplier));
+            player.buffs.push({
+              id: `monke_cage_freed:${obj.id}`,
+              remainingSec: 999999,
+              modifiers: [
+                { stat: 'MoveSpeed', add: 0.1, sourceId: 'MonkeCage' },
+                { stat: 'AttackSpeed', add: 0.1, sourceId: 'MonkeCage' },
+              ],
+            });
+            recalcStats?.();
+            state.activeBannerText = 'MONKE FREED FROM CAGE — MONKE UNLOCKED!';
+          }
+
+          events.push({
+            type: 'interactable_used',
+            tick: state.tick,
+            interactableId: obj.id,
+            kind: obj.kind,
+            variant: 'monke_cage',
+            pos: { ...obj.pos },
+          });
+          dispatchItemTrigger(state, catalog, 'OnInteract', { pos: { ...obj.pos }, recalcStats }, rng, events);
+          break;
+        }
+
         const freeByKey =
           obj.costGold > 0 && keyStacks > 0 && rng() < Math.min(0.85, 0.12 * keyStacks);
         const actualCost = freeByKey ? 0 : obj.costGold;
@@ -605,7 +705,7 @@ export function stepEncounters(
           }
         }
 
-        const itemId = rollChestItem(state, catalog, rng, luckBonus);
+        const itemId = rollChestItem(state, catalog, rng, luckBonus, poolFilter);
         if (itemId) {
           grantPlayerItem(state, itemId, 1, recalcStats);
           const itemDef = catalog.items.find((it) => it.id === itemId);
@@ -627,11 +727,18 @@ export function stepEncounters(
 
       case 'BossSpawner': {
         if (state.stageBossId !== null || state.stageBossDefeated) break;
+        if (state.mapId === 'Graveyard' && !state.cryptUnlocked) {
+          if (!player.hasCryptKey) {
+            state.activeBannerText = 'CRYPT ALTAR SEALED — DEFEAT GARY FOR THE CRYPT KEY!';
+          } else {
+            const done = state.cryptPressurePlates.filter((pl) => pl.activated).length;
+            const total = Math.max(1, state.cryptPressurePlates.length);
+            state.activeBannerText = `CRYPT ALTAR SEALED — STEP ON ALL ${total} CRYPT PRESSURE PLATES (${done}/${total})!`;
+          }
+          break;
+        }
         obj.used = true;
         obj.active = false;
-        if (state.mapId === 'Graveyard') {
-          state.cryptUnlocked = true;
-        }
         triggerStageBoss(state, catalog, terrain, rng, events, {
           pos: { x: obj.pos.x + 6, y: obj.pos.y, z: obj.pos.z + 6 },
           challenge,
@@ -708,7 +815,7 @@ export function stepEncounters(
         });
         dispatchItemTrigger(state, catalog, 'OnInteract', { pos: { ...obj.pos }, recalcStats }, rng, events);
         if (state.pendingOffer === null) {
-          state.pendingOffer = generateMoaiItemOffer(state, catalog, rng);
+          state.pendingOffer = generateMoaiItemOffer(state, catalog, rng, poolFilter);
           const fromPhase = state.phase;
           state.phase = 'chest_open';
           events.push({
@@ -772,7 +879,7 @@ export function stepEncounters(
           ],
         });
         recalcStats?.();
-        const bonusItem = rollChestItem(state, catalog, rng, 0.4);
+        const bonusItem = rollChestItem(state, catalog, rng, 0.4, poolFilter);
         if (bonusItem) {
           grantPlayerItem(state, bonusItem, 1, recalcStats);
         }
@@ -817,7 +924,7 @@ export function stepEncounters(
 
       case 'ShadyGuy': {
         if (state.pendingOffer !== null) break;
-        state.pendingOffer = generateShadyGuyOffer(state, catalog, rng, obj);
+        state.pendingOffer = generateShadyGuyOffer(state, catalog, rng, obj, poolFilter);
         const fromPhase = state.phase;
         state.phase = 'merchant';
         events.push({
@@ -868,6 +975,7 @@ export function stepPickups(
   recalcStats?: () => void,
   shopLevels?: Partial<Record<ShopUpgradeId, number>>,
   challenge?: ChallengeDef | null,
+  poolFilter?: RunPoolFilterConfig | null,
 ): void {
   if (state.phase !== 'playing' || state.player.dead) return;
 
@@ -882,7 +990,7 @@ export function stepPickups(
     const p = state.pickups[i];
     p.ageSec += dt;
 
-    if (p.ageSec > 90 && !p.magnetized && p.kind !== 'crypt_key' && p.kind !== 'boss_key') {
+    if (p.ageSec > 90 && !p.magnetized && p.kind !== 'crypt_key' && p.kind !== 'cage_key') {
       state.pickups.splice(i, 1);
       continue;
     }
@@ -1094,14 +1202,19 @@ export function stepPickups(
 
       case 'crypt_key': {
         player.hasCryptKey = true;
-        state.cryptUnlocked = true;
         grantPlayerItem(state, 'CryptKey', 1, recalcStats);
-        state.activeBannerText = 'CRYPT KEY OBTAINED — SEEK THE CRYPT ALTAR!';
+        const totalPlates = state.cryptPressurePlates.length;
+        state.activeBannerText =
+          totalPlates > 0
+            ? `CRYPT KEY OBTAINED — ENTER THE SOUTH CRYPT & TRIGGER ALL ${totalPlates} PRESSURE PLATES!`
+            : 'CRYPT KEY OBTAINED — SEEK THE CRYPT ALTAR!';
         break;
       }
 
-      case 'boss_key': {
-        player.hasBossKey = true;
+      case 'cage_key': {
+        player.hasCageKey = true;
+        grantPlayerItem(state, 'CageKey', 1, recalcStats);
+        state.activeBannerText = 'GOLDEN CAGE KEY OBTAINED — UNLOCK THE MONKE CAGE IN THE FOREST!';
         break;
       }
     }
@@ -1128,5 +1241,5 @@ export function stepPickups(
     );
   }
 
-  checkAndTriggerLevelUp(state, catalog, rng, events, recalcStats, shopLevels, challenge);
+  checkAndTriggerLevelUp(state, catalog, rng, events, recalcStats, shopLevels, challenge, poolFilter);
 }

@@ -26,7 +26,10 @@ import {
   type InputFrame,
   type MapId,
   type MapTier,
+  type QaTelemetryHandle,
+  type QaTelemetrySnapshot,
   type RenderSettings,
+  type RunPoolFilterConfig,
   type ShopUpgradeId,
   type SimConfig,
   type SimEvent,
@@ -149,6 +152,9 @@ export class GameApp {
   private returnPhaseFromOptions: GamePhase = 'title';
   private activeLoadedMapKey = '';
   private customPackName: string | null = null;
+  private debugDrawerOpen = false;
+  private consoleErrorCount = 0;
+  private originalConsoleError: ((...args: unknown[]) => void) | null = null;
 
   constructor() {
     this.saveManager = createSaveManager();
@@ -289,6 +295,15 @@ export class GameApp {
         const result = this.saveManager.refundAllShopUpgrades(this.sim.getCatalog().shopUpgrades);
         this.audio.playSfx(result.refundedSilver > 0 ? 'gold' : 'ui_cancel');
       },
+      onTogglePoolEntry: (entryId: string, category: 'weapon' | 'tome' | 'item') => {
+        const res = this.saveManager.togglePoolEntry(entryId, category, this.sim.getCatalog());
+        this.audio.playSfx(res.ok ? 'ui_move' : 'ui_cancel');
+        return res.ok;
+      },
+      onResetPoolCategory: (category: 'weapon' | 'tome' | 'item') => {
+        const count = this.saveManager.enableAllInPoolCategory(category, this.sim.getCatalog());
+        this.audio.playSfx(count > 0 ? 'ui_confirm' : 'ui_move');
+      },
       onClaimQuest: (questId: string) => {
         const quest = this.sim.getCatalog().quests.find((q) => q.id === questId);
         if (!quest) return;
@@ -345,7 +360,8 @@ export class GameApp {
     // 3. Auto-restore persisted IndexedDB custom pack or probe dev-only `/__custom_pack__/manifest.json`
     void this.restorePersistedOrDevCustomPack();
 
-    // 4. Bind window resize & click-to-pointerlock during active KBM gameplay
+    // 4. Bind window resize, QA error counters & click-to-pointerlock during active KBM gameplay
+    this.installErrorTracking();
     window.addEventListener('resize', this.handleWindowResize);
     container.addEventListener('pointerdown', this.handleContainerPointerDown);
 
@@ -365,6 +381,7 @@ export class GameApp {
       this.rafId = null;
     }
     window.removeEventListener('resize', this.handleWindowResize);
+    this.uninstallErrorTracking();
     this.container?.removeEventListener('pointerdown', this.handleContainerPointerDown);
     this.input.detach();
     this.ui.dispose();
@@ -374,6 +391,24 @@ export class GameApp {
     this.container = null;
   }
 
+  public setDebugDrawerOpen(open: boolean): void {
+    const next = Boolean(open);
+    this.debugDrawerOpen = next;
+    this.input.setDebugDrawerOpen(next);
+    this.ui.setDebugDrawerOpen(next);
+    if (next) {
+      this.lastFireHeld = false;
+      this.input.setPointerLockAllowed(false);
+    } else {
+      const isPlaying = this.sim.getState().phase === 'playing';
+      this.input.setPointerLockAllowed(isPlaying);
+      if (isPlaying) {
+        const liveLook = this.input.getLookAngles();
+        this.renderer.setLiveLookAngles(liveLook.yaw, liveLook.pitch);
+      }
+    }
+  }
+
   public getPerfMetrics(): DebugPerfMetrics {
     const r = this.renderer.getPerfMetrics();
     return {
@@ -381,6 +416,96 @@ export class GameApp {
       simStepMs: Math.round(this.lastSimStepMs * 1000) / 1000,
       interpAlpha: this.lastInterpAlpha,
     };
+  }
+
+  public getQaTelemetrySnapshot(): QaTelemetrySnapshot {
+    const st = this.sim.getState();
+    const p = st.player;
+    const perf = this.getPerfMetrics();
+    const settings = this.saveManager.getData().settings;
+    const look = this.input.getLookAngles();
+    const speed = Math.round(Math.hypot(p.vel.x, p.vel.z) * 1000) / 1000;
+    const desertTornadoes = this.renderer.getActiveDesertTornadoVisuals().map((t) =>
+      Object.freeze({
+        id: t.id,
+        x: Math.round(t.x * 1000) / 1000,
+        y: Math.round(t.y * 1000) / 1000,
+        z: Math.round(t.z * 1000) / 1000,
+        radius: Math.round(t.radius * 1000) / 1000,
+      }),
+    );
+
+    return Object.freeze({
+      hp: Math.round(p.hp * 100) / 100,
+      maxHp: Math.round(p.maxHp * 100) / 100,
+      maxHP: Math.round(p.maxHp * 100) / 100,
+      level: p.level,
+      biome: st.mapId,
+      mapId: st.mapId,
+      stage: st.mapTier,
+      mapTier: st.mapTier,
+      playerPos: Object.freeze({
+        x: Math.round(p.pos.x * 1000) / 1000,
+        y: Math.round(p.pos.y * 1000) / 1000,
+        z: Math.round(p.pos.z * 1000) / 1000,
+      }),
+      speed,
+      fps: perf.fps,
+      state: st.phase,
+      mode: st.phase,
+      phase: st.phase,
+      activeEnemies: perf.activeEnemies,
+      consoleErrorCount: this.consoleErrorCount,
+      drawCalls: perf.drawCalls,
+      triangles: perf.triangles,
+      hash: this.sim.computeStateHash(),
+      tick: st.tick,
+      simTimeSec: Math.round(st.simTimeSec * 1000) / 1000,
+      cameraMode: settings.cameraMode,
+      pointerLocked: this.input.isPointerLocked(),
+      debugDrawerOpen: this.debugDrawerOpen,
+      fireHeld: this.lastFireHeld,
+      lookYaw: Math.round(look.yaw * 10000) / 10000,
+      lookPitch: Math.round(look.pitch * 10000) / 10000,
+      desertTornadoes: Object.freeze(desertTornadoes),
+    });
+  }
+
+  public getQaTelemetryHandle(): QaTelemetryHandle {
+    const getSnap = (): QaTelemetrySnapshot => this.getQaTelemetrySnapshot();
+    const handle = {
+      get hp() { return getSnap().hp; },
+      get maxHp() { return getSnap().maxHp; },
+      get maxHP() { return getSnap().maxHP; },
+      get level() { return getSnap().level; },
+      get biome() { return getSnap().biome; },
+      get mapId() { return getSnap().mapId; },
+      get stage() { return getSnap().stage; },
+      get mapTier() { return getSnap().mapTier; },
+      get playerPos() { return getSnap().playerPos; },
+      get speed() { return getSnap().speed; },
+      get fps() { return getSnap().fps; },
+      get state() { return getSnap().state; },
+      get mode() { return getSnap().mode; },
+      get phase() { return getSnap().phase; },
+      get activeEnemies() { return getSnap().activeEnemies; },
+      get consoleErrorCount() { return getSnap().consoleErrorCount; },
+      get drawCalls() { return getSnap().drawCalls; },
+      get triangles() { return getSnap().triangles; },
+      get hash() { return getSnap().hash; },
+      get tick() { return getSnap().tick; },
+      get simTimeSec() { return getSnap().simTimeSec; },
+      get cameraMode() { return getSnap().cameraMode; },
+      get pointerLocked() { return getSnap().pointerLocked; },
+      get debugDrawerOpen() { return getSnap().debugDrawerOpen; },
+      get fireHeld() { return getSnap().fireHeld; },
+      get lookYaw() { return getSnap().lookYaw; },
+      get lookPitch() { return getSnap().lookPitch; },
+      get desertTornadoes() { return getSnap().desertTornadoes; },
+      getTelemetry: () => getSnap(),
+      snapshot: () => getSnap(),
+    };
+    return Object.freeze(handle);
   }
 
   public getDebugBridge(): DebugBridge {
@@ -605,6 +730,18 @@ export class GameApp {
   // RUN & SCENE LIFECYCLE HELPERS
   // ==========================================================================
 
+  private buildPoolFilterFromSave(): RunPoolFilterConfig {
+    const save = this.saveManager.getData();
+    return {
+      unlockedWeapons: save.unlockedWeapons,
+      unlockedTomes: save.unlockedTomes,
+      unlockedItems: save.unlockedItems,
+      disabledPoolIds: save.disabledPoolIds,
+      togglerOwned: (save.shopLevels.Toggler ?? 0) >= 1,
+      unlockAll: save.settings.unlockAll,
+    };
+  }
+
   private setupBackdropScene(targetPhase: GamePhase): void {
     const save = this.saveManager.getData();
     const previewConfig: SimConfig = {
@@ -616,6 +753,9 @@ export class GameApp {
       hatId: save.selectedHat,
       challengeId: save.selectedChallenge,
       shopLevels: save.shopLevels,
+      poolFilter: this.buildPoolFilterFromSave(),
+      unlockedCharacters: save.unlockedCharacters,
+      autoFireAimWeapons: save.settings.autoFireAimWeapons,
     };
     const st = this.sim.initRun(previewConfig);
     this.sim.setPhase(targetPhase);
@@ -653,6 +793,9 @@ export class GameApp {
       hatId: save.selectedHat,
       challengeId: save.selectedChallenge,
       shopLevels: save.shopLevels,
+      poolFilter: this.buildPoolFilterFromSave(),
+      unlockedCharacters: save.unlockedCharacters,
+      autoFireAimWeapons: save.settings.autoFireAimWeapons,
     });
   }
 
@@ -687,6 +830,7 @@ export class GameApp {
     this.audio.setBoomboxTrack(updated.boomboxTrack);
     this.input.setCalibration(updated.gamepad);
     this.input.setMouseSettings(updated.mouseSensitivity, updated.invertMouseY);
+    this.sim.setAutoFireAimWeapons(updated.autoFireAimWeapons);
   }
 
   private dispatchSimEvents(events: readonly SimEvent[]): void {
@@ -698,6 +842,10 @@ export class GameApp {
     const vibrationEnabled = this.saveManager.getData().settings.gamepad.vibration;
     for (let i = 0; i < events.length; i++) {
       const ev = events[i]!;
+
+      if (ev.type === 'interactable_used' && ev.variant === 'monke_cage') {
+        this.saveManager.unlockCharacter('Monke');
+      }
 
       if (ev.type === 'portal_activated' && this.sim.getState().phase === 'playing') {
         const st = this.sim.getState();
@@ -792,8 +940,8 @@ export class GameApp {
   private syncInputAndAudioForPhase(): void {
     const phase = this.sim.getState().phase;
     const isPlaying = phase === 'playing';
-    this.input.setPointerLockAllowed(isPlaying);
-    if (!isPlaying && this.input.isPointerLocked()) {
+    this.input.setPointerLockAllowed(isPlaying && !this.debugDrawerOpen);
+    if ((!isPlaying || this.debugDrawerOpen) && this.input.isPointerLocked()) {
       this.input.exitPointerLock();
     }
     this.syncMusicForCurrentState();
@@ -927,10 +1075,45 @@ export class GameApp {
     this.renderer.resize(w, h, window.devicePixelRatio || 1);
   };
 
+  private readonly handleWindowError = (): void => {
+    this.consoleErrorCount += 1;
+  };
+
+  private readonly handleUnhandledRejection = (): void => {
+    this.consoleErrorCount += 1;
+  };
+
+  private installErrorTracking(): void {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('error', this.handleWindowError);
+      window.addEventListener('unhandledrejection', this.handleUnhandledRejection);
+    }
+    if (typeof console !== 'undefined' && this.originalConsoleError === null) {
+      const orig = console.error.bind(console);
+      this.originalConsoleError = console.error;
+      console.error = (...args: unknown[]): void => {
+        this.consoleErrorCount += 1;
+        orig(...args);
+      };
+    }
+  }
+
+  private uninstallErrorTracking(): void {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('error', this.handleWindowError);
+      window.removeEventListener('unhandledrejection', this.handleUnhandledRejection);
+    }
+    if (typeof console !== 'undefined' && this.originalConsoleError !== null) {
+      console.error = this.originalConsoleError;
+      this.originalConsoleError = null;
+    }
+  }
+
   private readonly handleContainerPointerDown = (ev: PointerEvent): void => {
     this.audio.unlock();
     if (ev.pointerType !== 'mouse') return;
     if (this.sim.getState().phase !== 'playing') return;
+    if (this.debugDrawerOpen) return;
 
     // Only request pointer lock when clicking the 3D canvas (not HUD/DebugDrawer buttons)
     const target = ev.target;

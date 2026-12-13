@@ -190,6 +190,10 @@ export class UiController {
     return this.menus;
   }
 
+  public setDebugDrawerOpen(open: boolean): void {
+    this.hud.setCrosshairSuppressed(open);
+  }
+
   public dispose(): void {
     this.root?.removeEventListener('pointerover', this.handlePointerOver);
     this.hud.dispose();
@@ -235,6 +239,10 @@ export class UiController {
       case 'cancel': {
         if (this.menus.isBanishArmed()) {
           this.menus.setBanishArmed(false);
+          return;
+        }
+        if (this.currentPhase === 'shop' && this.menus.isTogglerOpen()) {
+          this.menus.setTogglerOpen(false);
           return;
         }
         this.handleCancelForPhase();

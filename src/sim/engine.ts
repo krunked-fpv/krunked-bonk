@@ -15,6 +15,7 @@ import {
   type BossPylonState,
   type ChallengeDef,
   type CharacterId,
+  type CryptPressurePlateState,
   type EnemyRole,
   type EnemyState,
   type GameCatalog,
@@ -25,6 +26,7 @@ import {
   type MapId,
   type MapTier,
   type PlayerState,
+  type RunPoolFilterConfig,
   type ShopUpgradeId,
   type SimConfig,
   type SimEvent,
@@ -136,7 +138,10 @@ export function cloneSimState(s: Readonly<SimState>): SimState {
       invulnTimer: p.invulnTimer,
       safePos: cloneVec3(p.safePos),
       stats: { ...p.stats },
-      weapons: p.weapons.map((w) => ({ ...w })),
+      weapons: p.weapons.map((w) => ({
+        ...w,
+        ...(w.upgradeBonuses ? { upgradeBonuses: { ...w.upgradeBonuses } } : {}),
+      })),
       tomes: p.tomes.map((t) => ({ ...t })),
       items: p.items.map((it) => ({ ...it })),
       debuffs: p.debuffs.map((d) => ({ ...d })),
@@ -146,7 +151,7 @@ export function cloneSimState(s: Readonly<SimState>): SimState {
         modifiers: b.modifiers.map((m) => ({ ...m })),
       })),
       hasCryptKey: p.hasCryptKey,
-      hasBossKey: p.hasBossKey,
+      hasCageKey: p.hasCageKey,
       dead: p.dead,
     },
     enemies: s.enemies.map((e) => ({
@@ -228,7 +233,10 @@ export function cloneSimState(s: Readonly<SimState>): SimState {
     pendingOffer: s.pendingOffer
       ? {
           ...s.pendingOffer,
-          choices: s.pendingOffer.choices.map((c) => ({ ...c })),
+          choices: s.pendingOffer.choices.map((c) => ({
+            ...c,
+            ...(c.upgradeRolls ? { upgradeRolls: c.upgradeRolls.map((r) => ({ ...r })) } : {}),
+          })),
         }
       : null,
     stageBossId: s.stageBossId,
@@ -236,6 +244,13 @@ export function cloneSimState(s: Readonly<SimState>): SimState {
     bossPortalOpen: s.bossPortalOpen,
     bossPortalPos: s.bossPortalPos ? cloneVec3(s.bossPortalPos) : null,
     cryptUnlocked: s.cryptUnlocked,
+    cryptEscapeActive: s.cryptEscapeActive,
+    cryptPressurePlates: s.cryptPressurePlates.map((pl) => ({
+      ...pl,
+      pos: cloneVec3(pl.pos),
+    })),
+    monkeCageOpened: s.monkeCageOpened,
+    autoFireAimWeapons: s.autoFireAimWeapons,
     bigBobId: s.bigBobId,
     darknessActive: s.darknessActive,
     darknessLamps: s.darknessLamps.map((l) => ({
@@ -319,6 +334,27 @@ function buildFinalBossPylons(
   return pylons;
 }
 
+function buildCryptPressurePlates(
+  terrain: ITerrainSampler,
+  nextId: () => number,
+  platePositions?: readonly Vec3[],
+): CryptPressurePlateState[] {
+  if (!platePositions || platePositions.length === 0) return [];
+  const plates: CryptPressurePlateState[] = [];
+  for (let i = 0; i < platePositions.length; i++) {
+    const pt = platePositions[i]!;
+    const sample = terrain.sample(pt.x, pt.z);
+    plates.push({
+      id: nextId(),
+      index: i,
+      pos: { x: pt.x, y: sample.height, z: pt.z },
+      radius: 3.6,
+      activated: false,
+    });
+  }
+  return plates;
+}
+
 export class SimEngine implements ISimEngine {
   private readonly catalog: Readonly<GameCatalog>;
   private state: SimState;
@@ -327,6 +363,8 @@ export class SimEngine implements ISimEngine {
   private terrainBundle: TerrainCreationResult;
   private challenge: ChallengeDef | null = null;
   private shopLevels: Partial<Record<ShopUpgradeId, number>> = {};
+  private poolFilter: RunPoolFilterConfig | null = null;
+  private unlockedCharacters: ReadonlySet<CharacterId> | null = null;
   private characterFlags: CharacterPhysicsFlags = {};
   private lavaGroundTicks = 0;
 
@@ -380,6 +418,8 @@ export class SimEngine implements ISimEngine {
     const seed = normalizeSeed(config.seed);
     this.challenge = config.challengeId ? (getChallengeById(config.challengeId) ?? null) : null;
     this.shopLevels = config.shopLevels ? { ...config.shopLevels } : {};
+    this.poolFilter = config.poolFilter ?? null;
+    this.unlockedCharacters = config.unlockedCharacters ? new Set(config.unlockedCharacters) : null;
 
     const terrainBundle = createTerrainSampler(config.mapId, config.mapTier, seed);
     this.terrainBundle = terrainBundle;
@@ -464,7 +504,7 @@ export class SimEngine implements ISimEngine {
       debuffs: [],
       buffs: [],
       hasCryptKey: false,
-      hasBossKey: false,
+      hasCageKey: false,
       dead: false,
     };
 
@@ -505,6 +545,10 @@ export class SimEngine implements ISimEngine {
       bossPortalOpen: false,
       bossPortalPos: null,
       cryptUnlocked: false,
+      cryptEscapeActive: false,
+      cryptPressurePlates: [],
+      monkeCageOpened: false,
+      autoFireAimWeapons: Boolean(config.autoFireAimWeapons),
       bigBobId: null,
       darknessActive: false,
       darknessLamps: [],
@@ -558,6 +602,14 @@ export class SimEngine implements ISimEngine {
       rng,
     );
 
+    if (config.mapId === 'Graveyard' && terrainBundle.cryptEscapeZone) {
+      state.cryptPressurePlates = buildCryptPressurePlates(
+        this.terrain,
+        () => state.nextEntityId++,
+        terrainBundle.cryptEscapeZone.pressurePlates,
+      );
+    }
+
     if (config.mapId === 'FinalBossMap') {
       state.pylons = buildFinalBossPylons(
         this.terrain,
@@ -603,6 +655,8 @@ export class SimEngine implements ISimEngine {
       this.recalcStats,
       this.shopLevels,
       this.challenge,
+      this.poolFilter,
+      this.terrain,
     );
     return events;
   }
@@ -617,6 +671,7 @@ export class SimEngine implements ISimEngine {
       events,
       this.shopLevels,
       this.challenge,
+      this.poolFilter,
     );
     return events;
   }
@@ -632,6 +687,7 @@ export class SimEngine implements ISimEngine {
       events,
       this.shopLevels,
       this.challenge,
+      this.poolFilter,
     );
     return events;
   }
@@ -647,8 +703,13 @@ export class SimEngine implements ISimEngine {
       this.recalcStats,
       this.shopLevels,
       this.challenge,
+      this.poolFilter,
     );
     return events;
+  }
+
+  setAutoFireAimWeapons(enabled: boolean): void {
+    this.state.autoFireAimWeapons = Boolean(enabled);
   }
 
   step(input: InputFrame): SimEvent[] {
@@ -743,7 +804,7 @@ export class SimEngine implements ISimEngine {
       }
     }
 
-    // Graveyard Crypt Escape zone proximity unlock when holding CryptKey
+    // Graveyard Crypt Escape sequence (requires CryptKey from GhostGrave4 + stepping on all 4 pressure plates)
     if (
       this.state.mapId === 'Graveyard' &&
       !this.state.cryptUnlocked &&
@@ -751,11 +812,71 @@ export class SimEngine implements ISimEngine {
       this.terrainBundle.cryptEscapeZone
     ) {
       const ez = this.terrainBundle.cryptEscapeZone;
-      const dx = this.state.player.pos.x - ez.entryPos.x;
-      const dz = this.state.player.pos.z - ez.entryPos.z;
-      if (dx * dx + dz * dz <= ez.radius * ez.radius) {
-        this.state.cryptUnlocked = true;
-        this.state.activeBannerText = 'CRYPT UNLOCKED — ENTER TO FACE BIG BOB!';
+      const pPos = this.state.player.pos;
+      const plates = this.state.cryptPressurePlates;
+
+      if (plates.length === 0) {
+        const dx = pPos.x - ez.entryPos.x;
+        const dz = pPos.z - ez.entryPos.z;
+        if (dx * dx + dz * dz <= ez.radius * ez.radius) {
+          this.state.cryptUnlocked = true;
+          this.state.activeBannerText = 'CRYPT UNLOCKED — ENTER TO FACE BIG BOB!';
+        }
+      } else {
+        // Activate Crypt Escape sequence when player approaches the South Crypt entry/zone or any plate
+        if (!this.state.cryptEscapeActive) {
+          const dxEntry = pPos.x - ez.entryPos.x;
+          const dzEntry = pPos.z - ez.entryPos.z;
+          const dxCenter = pPos.x - ez.centerPos.x;
+          const dzCenter = pPos.z - ez.centerPos.z;
+          const nearPlate = plates.some((pl) => {
+            const dx = pPos.x - pl.pos.x;
+            const dz = pPos.z - pl.pos.z;
+            return dx * dx + dz * dz <= (pl.radius + 2.5) * (pl.radius + 2.5);
+          });
+          if (
+            dxEntry * dxEntry + dzEntry * dzEntry <= 12 * 12 ||
+            dxCenter * dxCenter + dzCenter * dzCenter <= ez.radius * ez.radius ||
+            nearPlate
+          ) {
+            this.state.cryptEscapeActive = true;
+            const done = plates.filter((pl) => pl.activated).length;
+            this.state.activeBannerText = `CRYPT ESCAPE ACTIVE — TRIGGER ALL ${plates.length} PRESSURE PLATES (${done}/${plates.length})!`;
+          }
+        }
+
+        if (this.state.cryptEscapeActive) {
+          let newlyActivated = false;
+          for (let i = 0; i < plates.length; i++) {
+            const plate = plates[i]!;
+            if (plate.activated) continue;
+            const dx = pPos.x - plate.pos.x;
+            const dz = pPos.z - plate.pos.z;
+            if (dx * dx + dz * dz <= plate.radius * plate.radius) {
+              plate.activated = true;
+              newlyActivated = true;
+              events.push({
+                type: 'interactable_used',
+                tick: this.state.tick,
+                interactableId: plate.id,
+                kind: 'ChargeShrine',
+                variant: 'crypt_altar',
+                pos: cloneVec3(plate.pos),
+              });
+            }
+          }
+
+          if (newlyActivated) {
+            const activatedCount = plates.filter((pl) => pl.activated).length;
+            if (activatedCount >= plates.length) {
+              this.state.cryptEscapeActive = false;
+              this.state.cryptUnlocked = true;
+              this.state.activeBannerText = 'CRYPT ESCAPE COMPLETE — CRYPT ALTAR UNSEALED! FACE BIG BOB!';
+            } else {
+              this.state.activeBannerText = `CRYPT ESCAPE: ${activatedCount}/${plates.length} PRESSURE PLATES ACTIVATED!`;
+            }
+          }
+        }
       }
     }
 
@@ -816,6 +937,7 @@ export class SimEngine implements ISimEngine {
       events,
       this.recalcStats,
       onKill,
+      this.terrain,
     );
 
     // 4. Periodic OnTick item trigger hooks (5 Hz cadence)
@@ -881,6 +1003,8 @@ export class SimEngine implements ISimEngine {
       this.recalcStats,
       this.shopLevels,
       this.challenge,
+      this.poolFilter,
+      this.unlockedCharacters,
     );
 
     // If a multi-tier BossPortal transitioned us to a new Map/Tier (T1->T2->T3->FinalBossMap),
@@ -904,6 +1028,7 @@ export class SimEngine implements ISimEngine {
       this.recalcStats,
       this.shopLevels,
       this.challenge,
+      this.poolFilter,
     );
 
     // 10. FinalBossMap 11-Pylon proximity charging & stolen weapon reclamation
@@ -1010,6 +1135,17 @@ export class SimEngine implements ISimEngine {
     this.state.jumpPads = terrainBundle.jumpPads;
     this.state.interactables = [];
     this.state.pylons = [];
+    this.state.cryptUnlocked = false;
+    this.state.cryptEscapeActive = false;
+    this.state.cryptPressurePlates =
+      mapId === 'Graveyard' && terrainBundle.cryptEscapeZone
+        ? buildCryptPressurePlates(
+            this.terrain,
+            () => this.state.nextEntityId++,
+            terrainBundle.cryptEscapeZone.pressurePlates,
+          )
+        : [];
+    this.state.monkeCageOpened = false;
 
     if (mapId === 'FinalBossMap') {
       this.state.pylons = buildFinalBossPylons(
@@ -1071,6 +1207,7 @@ export class SimEngine implements ISimEngine {
       this.recalcStats,
       this.shopLevels,
       this.challenge,
+      this.poolFilter,
     );
     return events;
   }
@@ -1151,6 +1288,11 @@ export class SimEngine implements ISimEngine {
   triggerBoss(): SimEvent[] {
     const events: SimEvent[] = [];
     const rng = this.getRng();
+    // Keep F9 / DebugBridge instant Big Bob testing seamless without requiring manual Crypt Escape setup
+    if (this.state.mapId === 'Graveyard') {
+      this.state.cryptUnlocked = true;
+      this.state.cryptEscapeActive = false;
+    }
     triggerStageBoss(this.state, this.catalog, this.terrain, rng, events, {
       challenge: this.challenge,
     });
@@ -1237,6 +1379,18 @@ export class SimEngine implements ISimEngine {
     this.state.stageBossDefeated = false;
     this.state.bossPortalOpen = false;
     this.state.bossPortalPos = null;
+    this.state.cryptUnlocked = false;
+    this.state.cryptEscapeActive = false;
+    this.state.cryptPressurePlates =
+      mapId === 'Graveyard' && terrainBundle.cryptEscapeZone
+        ? buildCryptPressurePlates(
+            this.terrain,
+            () => this.state.nextEntityId++,
+            terrainBundle.cryptEscapeZone.pressurePlates,
+          )
+        : [];
+    this.state.monkeCageOpened = false;
+    this.state.bigBobId = null;
     this.state.darknessActive = false;
     this.state.darknessLamps = [];
     this.state.finalBossId = null;

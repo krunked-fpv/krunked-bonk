@@ -103,6 +103,11 @@ export function getShopUpgradeById(id: ShopUpgradeId): MetaShopUpgradeDef | unde
   return SHOP_UPGRADE_BY_ID.get(id);
 }
 
+/** Safe minimum active pool floors enforced by Meta Shop Toggler so drafts can never stall empty. */
+export const TOGGLER_MIN_ACTIVE_WEAPONS = 4;
+export const TOGGLER_MIN_ACTIVE_TOMES = 4;
+export const TOGGLER_MIN_ACTIVE_ITEMS = 8;
+
 /** Exact oracle.json pricing formula matching every rank cost 1:1. */
 export function getShopUpgradeCost(def: MetaShopUpgradeDef, currentRank: number): number {
   const rank = Math.max(0, Math.floor(currentRank));

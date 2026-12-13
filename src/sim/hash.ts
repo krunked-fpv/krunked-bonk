@@ -100,6 +100,12 @@ export function computeSimStateHash(state: Readonly<SimState>): string {
   h = mixBool(h, state.stageBossDefeated);
   h = mixBool(h, state.bossPortalOpen);
   h = mixBool(h, state.cryptUnlocked);
+  h = mixBool(h, state.cryptEscapeActive);
+  h = mixBool(h, state.monkeCageOpened);
+  h = mixInt32(h, state.cryptPressurePlates.length);
+  for (let i = 0; i < state.cryptPressurePlates.length; i++) {
+    h = mixBool(h, state.cryptPressurePlates[i].activated);
+  }
   h = mixInt32(h, state.bigBobId ?? -1);
   h = mixBool(h, state.darknessActive);
   h = mixInt32(h, state.finalBossId ?? -1);
@@ -136,7 +142,7 @@ export function computeSimStateHash(state: Readonly<SimState>): string {
   h = mixInt32(h, p.kills);
   h = mixInt32(h, p.revivesLeft);
   h = mixBool(h, p.hasCryptKey);
-  h = mixBool(h, p.hasBossKey);
+  h = mixBool(h, p.hasCageKey);
   h = mixBool(h, p.dead);
   if (p.passiveMeter !== undefined) {
     h = mixQuantized(h, p.passiveMeter, 1000);
@@ -152,6 +158,20 @@ export function computeSimStateHash(state: Readonly<SimState>): string {
     h = mixQuantized(h, w.cooldownTimer, 1000);
     h = mixInt32(h, w.burstRemaining);
     h = mixInt32(h, w.stolenByPylonId ?? -1);
+    if (w.upgradeBonuses) {
+      const ub = w.upgradeBonuses;
+      h = mixQuantized(h, ub.damage ?? 0, 100);
+      h = mixInt32(h, ub.projectiles ?? 0);
+      h = mixInt32(h, ub.bounces ?? 0);
+      h = mixInt32(h, ub.pierce ?? 0);
+      h = mixQuantized(h, ub.critChance ?? 0, 1000);
+      h = mixQuantized(h, ub.critDamage ?? 0, 1000);
+      h = mixQuantized(h, ub.areaSize ?? 0, 1000);
+      h = mixQuantized(h, ub.projectileSpeed ?? 0, 1000);
+      h = mixQuantized(h, ub.duration ?? 0, 1000);
+      h = mixQuantized(h, ub.knockback ?? 0, 1000);
+      h = mixQuantized(h, ub.cooldownReduction ?? 0, 1000);
+    }
     h = mixQuantized(h, w.totalDamage, 10);
     h = mixInt32(h, w.kills);
   }

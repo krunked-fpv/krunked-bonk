@@ -36,6 +36,11 @@ import {
 } from './toonShader';
 import { createCraggySpireGeometry } from '../assets/SculptedMeshes';
 
+import {
+  sampleDesertTornadoes,
+  type DesertTornadoVortex,
+} from '../sim/terrain';
+
 const GRASS_CAPACITY = 11500;
 const GRASS_COUNTS: Record<GrassQuality, number> = {
   low: 2200,
@@ -43,7 +48,43 @@ const GRASS_COUNTS: Record<GrassQuality, number> = {
   high: GRASS_CAPACITY,
 };
 const AMBIENT_MOTE_COUNT = 180;
-const DESERT_TORNADO_COUNT = 3;
+export const MAX_DESERT_TORNADO_COUNT = 4;
+/** Outer lathe top radius at t=1 (0.85 + 7.8 = 8.65m), used to scale visual radius 1:1 to sim vortex radius. */
+export const BASE_TORNADO_VISUAL_RADIUS = 8.65;
+
+export interface DesertTornadoVisualState {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  scaleXZ: number;
+  scaleY: number;
+  spinDir: 1 | -1;
+  intensity: number;
+}
+
+/**
+ * Pure 1:1 mapping from an authoritative `sampleDesertTornadoes()` vortex
+ * to Three.js visual group world position and non-uniform radius/height scale.
+ */
+export function computeDesertTornadoVisualState(
+  vortex: Readonly<DesertTornadoVortex>,
+): DesertTornadoVisualState {
+  const safeRadius = Number.isFinite(vortex.radius) && vortex.radius > 0.5 ? vortex.radius : BASE_TORNADO_VISUAL_RADIUS;
+  const safeIntensity = Number.isFinite(vortex.intensity) ? Math.max(0.1, Math.min(1, vortex.intensity)) : 0.7;
+  return {
+    id: vortex.id,
+    x: vortex.pos.x,
+    y: vortex.pos.y,
+    z: vortex.pos.z,
+    radius: safeRadius,
+    scaleXZ: safeRadius / BASE_TORNADO_VISUAL_RADIUS,
+    scaleY: Math.max(0.55, 0.72 + safeIntensity * 0.45),
+    spinDir: vortex.spinDir,
+    intensity: safeIntensity,
+  };
+}
 
 export interface BrazierLightPoint {
   x: number;
@@ -339,9 +380,8 @@ function getTerrainPalette(mapId: MapId, tier: MapTier): TerrainColorPalette {
 interface DesertTornadoRig {
   group: THREE.Group;
   tiers: THREE.Mesh[];
-  orbitOrbitRadius: number;
-  orbitSpeed: number;
-  phaseOffset: number;
+  vortexId: number;
+  visualRadius: number;
 }
 
 export class TerrainMeshBuilder {
@@ -361,6 +401,8 @@ export class TerrainMeshBuilder {
   private ambientMotesMesh: THREE.InstancedMesh | null = null;
   private readonly ambientMoteSeed = new Float32Array(AMBIENT_MOTE_COUNT * 4);
   private readonly desertTornadoes: DesertTornadoRig[] = [];
+  private activeDesertTornadoCount = 0;
+  private lastSandstormIntensity = 0;
   private readonly brazierLights: BrazierLightPoint[] = [];
   private readonly brazierFlames: THREE.Mesh[] = [];
   private currentSeed = 1;
@@ -551,10 +593,46 @@ export class TerrainMeshBuilder {
   }
 
   /**
-   * Updates animated world prop cues (jump pad rings, Desert sandstorm motes, Desert tornadoes,
-   * FinalBossMap magma rim pulse) with ZERO per-frame allocations!
+   * Returns live read-only snapshots of active Desert tornado visual meshes
+   * (world x/y/z and visual radius directly from the rendered Three.js groups).
    */
-  public updateAnimatedProps(timeSec: number, playerX = 0, playerZ = 0): void {
+  public getActiveDesertTornadoVisuals(): Array<{
+    id: number;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+  }> {
+    const out: Array<{ id: number; x: number; y: number; z: number; radius: number }> = [];
+    for (let i = 0; i < this.desertTornadoes.length; i++) {
+      const rig = this.desertTornadoes[i]!;
+      if (!rig.group.visible) continue;
+      out.push({
+        id: rig.vortexId,
+        x: rig.group.position.x,
+        y: rig.group.position.y,
+        z: rig.group.position.z,
+        radius: rig.visualRadius,
+      });
+    }
+    return out;
+  }
+
+  public getDesertSandstormIntensity(): number {
+    return this.currentMapId === 'Desert' ? this.lastSandstormIntensity : 0;
+  }
+
+  /**
+   * Updates animated world prop cues (jump pad rings, Desert sandstorm motes, Desert tornadoes,
+   * FinalBossMap magma rim pulse) with ZERO per-frame geometry/material allocations!
+   */
+  public updateAnimatedProps(
+    timeSec: number,
+    playerX = 0,
+    playerZ = 0,
+    simTimeSec?: number,
+    simSeed?: number,
+  ): void {
     // 1. Pulsing Jump Pad chevrons
     const padCount = this.jumpPadRings.length;
     for (let i = 0; i < padCount; i++) {
@@ -618,28 +696,50 @@ export class TerrainMeshBuilder {
       this.ambientMotesMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 4. Towering spinning Desert Tornado cyclone funnels roaming across the dunes!
-    if (this.desertTornadoes.length > 0 && this.currentTerrain) {
+    // 4. Towering spinning Desert Tornado cyclone funnels synced 1:1 to authoritative sim physics!
+    if (this.currentMapId === 'Desert' && this.desertTornadoes.length > 0 && this.currentTerrain) {
+      const authoritativeTimeSec =
+        simTimeSec !== undefined && Number.isFinite(simTimeSec) ? simTimeSec : timeSec;
+      const authoritativeSeed =
+        simSeed !== undefined && Number.isFinite(simSeed) ? simSeed : this.currentSeed;
+      const field = sampleDesertTornadoes(
+        authoritativeTimeSec,
+        authoritativeSeed,
+        this.currentTerrain.arenaRadius,
+        this.currentTerrain,
+      );
+      this.lastSandstormIntensity = field.sandstormIntensity;
+      this.activeDesertTornadoCount = Math.min(field.tornadoes.length, this.desertTornadoes.length);
+
       for (let i = 0; i < this.desertTornadoes.length; i++) {
         const tRig = this.desertTornadoes[i]!;
-        const a = timeSec * tRig.orbitSpeed + tRig.phaseOffset;
-        const r = tRig.orbitOrbitRadius * (0.78 + Math.sin(timeSec * 0.14 + i * 2.1) * 0.22);
-        const tx = Math.cos(a) * r;
-        const tz = Math.sin(a * 1.25 + this.currentSeed * 0.01) * r;
-        const ty = this.currentTerrain.sample(tx, tz).height;
+        if (i >= this.activeDesertTornadoCount) {
+          tRig.group.visible = false;
+          continue;
+        }
+        const vortex = field.tornadoes[i]!;
+        const vis = computeDesertTornadoVisualState(vortex);
 
-        tRig.group.position.set(tx, ty - 0.4, tz);
+        tRig.vortexId = vis.id;
+        tRig.visualRadius = vis.radius;
+        tRig.group.visible = true;
+        tRig.group.position.set(vis.x, vis.y, vis.z);
+        tRig.group.scale.set(vis.scaleXZ, vis.scaleY, vis.scaleXZ);
         // Subtle leaning sway of towering funnel
         tRig.group.rotation.set(
-          Math.sin(timeSec * 1.8 + i) * 0.07,
+          Math.sin(timeSec * 1.8 + i) * 0.06,
           0,
-          Math.cos(timeSec * 1.5 + i) * 0.07,
+          Math.cos(timeSec * 1.5 + i) * 0.06,
         );
         for (let k = 0; k < tRig.tiers.length; k++) {
           const tierMesh = tRig.tiers[k]!;
-          tierMesh.rotation.y = timeSec * (5.5 + k * 1.4) * (k % 2 === 0 ? 1 : -0.85);
+          tierMesh.rotation.y =
+            timeSec * (5.5 + k * 1.4) * vis.spinDir * (k % 2 === 0 ? 1 : -0.85);
         }
       }
+    } else {
+      this.activeDesertTornadoCount = 0;
+      this.lastSandstormIntensity = 0;
     }
   }
 
@@ -1584,25 +1684,26 @@ export class TerrainMeshBuilder {
     });
     this.disposableMaterials.push(vortexMat, innerMat, ringMat);
 
-    // Smooth curved trumpet vortex lathe silhouette
+    // Smooth curved trumpet vortex lathe silhouette (slightly buried at y=-0.35 so group.position.y matches terrain height 1:1)
     const outerPts: THREE.Vector2[] = [];
     const innerPts: THREE.Vector2[] = [];
     for (let s = 0; s <= 12; s++) {
       const t = s / 12;
-      const y = t * 23.0;
+      const y = -0.35 + t * 23.35;
       const rOut = 0.85 + Math.pow(t, 1.65) * 7.8;
       const rIn = 0.42 + Math.pow(t, 1.55) * 4.4;
       outerPts.push(new THREE.Vector2(rOut, y));
-      innerPts.push(new THREE.Vector2(rIn, y * 0.92));
+      innerPts.push(new THREE.Vector2(rIn, -0.35 + t * 21.5));
     }
     const outerFunnelGeo = new THREE.LatheGeometry(outerPts, 20);
     const innerFunnelGeo = new THREE.LatheGeometry(innerPts, 16);
     const dustRingGeo = new THREE.TorusGeometry(3.6, 0.32, 6, 18);
     this.disposableGeometries.push(outerFunnelGeo, innerFunnelGeo, dustRingGeo);
 
-    const maxOrbit = Math.max(45, terrain.arenaRadius * 0.62);
-    for (let i = 0; i < DESERT_TORNADO_COUNT; i++) {
+    // Pre-allocate all 4 tornado rigs (3 baseline + 4th sandstorm surge vortex) with ZERO runtime allocations
+    for (let i = 0; i < MAX_DESERT_TORNADO_COUNT; i++) {
       const g = new THREE.Group();
+      g.visible = false;
       const tiers: THREE.Mesh[] = [];
 
       const t0 = new THREE.Mesh(outerFunnelGeo, vortexMat);
@@ -1622,11 +1723,13 @@ export class TerrainMeshBuilder {
       this.desertTornadoes.push({
         group: g,
         tiers,
-        orbitOrbitRadius: maxOrbit * (0.42 + i * 0.24),
-        orbitSpeed: (0.09 + i * 0.03) * (i % 2 === 0 ? 1 : -1),
-        phaseOffset: (i / DESERT_TORNADO_COUNT) * Math.PI * 2,
+        vortexId: i + 1,
+        visualRadius: BASE_TORNADO_VISUAL_RADIUS,
       });
     }
+
+    // Position immediately at simTimeSec = 0 so initial frame matches sim physics cleanly
+    this.updateAnimatedProps(0, 0, 0, 0, this.currentSeed);
   }
 
   private buildRailMeshes(rails: readonly RailSplineDef[], terrain: ITerrainSampler): void {
@@ -1768,6 +1871,8 @@ export class TerrainMeshBuilder {
     this.magmaRimMat = null;
     this.ambientMotesMesh = null;
     this.desertTornadoes.length = 0;
+    this.activeDesertTornadoCount = 0;
+    this.lastSandstormIntensity = 0;
     this.brazierLights.length = 0;
     this.brazierFlames.length = 0;
     this.floorIsLavaActive = false;

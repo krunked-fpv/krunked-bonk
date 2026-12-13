@@ -240,6 +240,14 @@ export class InputManager implements IInputManager {
     return this.kbMouse.isPointerLocked();
   }
 
+  public setDebugDrawerOpen(open: boolean): void {
+    this.kbMouse.setDebugDrawerOpen(open);
+  }
+
+  public isDebugDrawerOpen(): boolean {
+    return this.kbMouse.isDebugDrawerOpen();
+  }
+
   public setInteractPrompt(label: string | null): void {
     this.touchOverlay.setInteractPrompt(label);
   }

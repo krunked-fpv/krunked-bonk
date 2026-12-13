@@ -1735,6 +1735,13 @@ function createGraveyardTerrain(mapTier: MapTier, seed: number): TerrainCreation
     pressurePlates,
   };
 
+  // Expose authoritative Graveyard lamp & Crypt Escape metadata directly on the sampler
+  const graveyardSampler: ITerrainSampler = {
+    ...sampler,
+    darknessLampSpots,
+    cryptEscapeZone,
+  };
+
   const rails = generateElevatedRails(sampler, deriveSeed(seed, `grave_rails_t${mapTier}`), 8, 42, 152);
   const jumpPads = generateJumpPads(sampler, deriveSeed(seed, `grave_pads_t${mapTier}`), 8, 32, 150, spawnPoint);
   const spawnZones = scatterFlatSpots(
@@ -1761,7 +1768,7 @@ function createGraveyardTerrain(mapTier: MapTier, seed: number): TerrainCreation
   );
 
   return {
-    sampler,
+    sampler: graveyardSampler,
     rails,
     jumpPads,
     spawnZones,
@@ -1958,6 +1965,14 @@ function createFinalBossTerrain(mapTier: MapTier, seed: number): TerrainCreation
       arenaRadius: ARENA_RADIUS,
     },
   };
+}
+
+/**
+ * Pure helper to sample the exact grounded terrain Y coordinate at world `(x, z)`.
+ */
+export function sampleTerrainHeight(terrain: ITerrainSampler, x: number, z: number): number {
+  const s = terrain.sample(x, z);
+  return Number.isFinite(s.height) ? s.height : 0;
 }
 
 // ============================================================================

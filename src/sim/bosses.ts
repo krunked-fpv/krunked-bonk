@@ -1,4 +1,5 @@
 import {
+  DARKNESS_LAMP_CHARGE_DURATION_SEC,
   FINAL_BOSS_PYLON_COUNT,
   type BossPylonState,
   type EnemyState,
@@ -307,45 +308,69 @@ export function stepFinalBossEncounter(
 }
 
 /**
- * Spawns 4 Darkness Lamps around the player/arena for Big Bob (`GhostKing`) Darkness Phase.
+ * Spawns Big Bob (`GhostKing`) Darkness Lamps at the terrain's authoritative `darknessLampSpots`
+ * (falling back to a 4-point arena ring only on maps without authored lamp spots).
  */
 export function triggerBigBobDarknessPhase(
   state: SimState,
   boss: EnemyState,
   terrain: ITerrainSampler,
+  darknessLampSpots?: readonly Vec3[],
 ): void {
   state.darknessActive = true;
   state.darknessLamps.length = 0;
 
-  const lampCount = 4;
-  const ringR = 24;
-  for (let i = 0; i < lampCount; i++) {
-    const angle = (i / lampCount) * Math.PI * 2 + 0.4;
-    const raw: Vec3 = {
-      x: state.player.pos.x + Math.cos(angle) * ringR,
-      y: state.player.pos.y,
-      z: state.player.pos.z + Math.sin(angle) * ringR,
-    };
-    const clamped = terrain.clampToArena(raw, 6);
-    const sample = terrain.sample(clamped.x, clamped.z);
-    state.darknessLamps.push({
-      id: state.nextEntityId++,
-      pos: { x: clamped.x, y: sample.height, z: clamped.z },
-      radius: 4.8,
-      lit: false,
-      chargeProgress: 0,
-    });
+  const authoredSpots =
+    darknessLampSpots && darknessLampSpots.length > 0
+      ? darknessLampSpots
+      : terrain.darknessLampSpots;
+
+  if (authoredSpots && authoredSpots.length > 0) {
+    for (let i = 0; i < authoredSpots.length; i++) {
+      const spot = authoredSpots[i]!;
+      const clamped = terrain.clampToArena(spot, 4);
+      const sample = terrain.sample(clamped.x, clamped.z);
+      state.darknessLamps.push({
+        id: state.nextEntityId++,
+        pos: { x: clamped.x, y: sample.height, z: clamped.z },
+        radius: 4.8,
+        lit: false,
+        chargeProgress: 0,
+        chargeDurationSec: DARKNESS_LAMP_CHARGE_DURATION_SEC,
+      });
+    }
+  } else {
+    const lampCount = 4;
+    const ringR = 24;
+    for (let i = 0; i < lampCount; i++) {
+      const angle = (i / lampCount) * Math.PI * 2 + 0.4;
+      const raw: Vec3 = {
+        x: state.player.pos.x + Math.cos(angle) * ringR,
+        y: state.player.pos.y,
+        z: state.player.pos.z + Math.sin(angle) * ringR,
+      };
+      const clamped = terrain.clampToArena(raw, 6);
+      const sample = terrain.sample(clamped.x, clamped.z);
+      state.darknessLamps.push({
+        id: state.nextEntityId++,
+        pos: { x: clamped.x, y: sample.height, z: clamped.z },
+        radius: 4.8,
+        lit: false,
+        chargeProgress: 0,
+        chargeDurationSec: DARKNESS_LAMP_CHARGE_DURATION_SEC,
+      });
+    }
   }
 
   boss.weaponStealCooldown = 30.0;
-  state.activeBannerText = 'BIG BOB INVOKES DARKNESS — CHARGE ALL 4 LAMPS TO BREAK SHIELD!';
+  state.activeBannerText = `BIG BOB INVOKES DARKNESS — CHARGE ALL ${state.darknessLamps.length} LAMPS TO BREAK SHIELD!`;
 }
 
 /**
  * Steps Graveyard Big Bob (`GhostKing`, 500k HP) Darkness Phase & Lamp charging:
- * - Triggers Darkness at 75% / 50% / 25% HP OR every 30s cooldown.
+ * - Triggers Darkness at 80% / 55% / 30% HP OR every 30s cooldown.
  * - Standing in `DarknessLamp` rings charges & lights them (`2.5s` each).
- * - Lighting ALL 4 lamps shatters Darkness, stuns Big Bob, and deals 12% maxHP Radiant shatter damage!
+ * - Lighting ALL lamps shatters Darkness, stuns Big Bob, and deals 12% maxHP Radiant shatter damage!
  */
 export function stepBigBobEncounter(
   state: SimState,
@@ -353,6 +378,7 @@ export function stepBigBobEncounter(
   terrain: ITerrainSampler,
   dt: number,
   rng: () => number,
+  darknessLampSpots?: readonly Vec3[],
 ): void {
   state.bigBobId = boss.id;
   const hpPct = boss.maxHp > 0 ? boss.hp / boss.maxHp : 0;
@@ -367,16 +393,19 @@ export function stepBigBobEncounter(
 
     if (phaseTrigger || (boss.weaponStealCooldown <= 0 && state.simTimeSec > 5)) {
       if (phaseTrigger) boss.phaseIndex += 1;
-      triggerBigBobDarknessPhase(state, boss, terrain);
+      triggerBigBobDarknessPhase(state, boss, terrain, darknessLampSpots);
     }
   } else {
     // Step Darkness Lamp proximity charging
     const p = state.player;
-    const chargeDuration = 2.5;
     let litCount = 0;
 
     for (let i = 0; i < state.darknessLamps.length; i++) {
       const lamp = state.darknessLamps[i];
+      const chargeDuration =
+        lamp.chargeDurationSec && lamp.chargeDurationSec > 0
+          ? lamp.chargeDurationSec
+          : DARKNESS_LAMP_CHARGE_DURATION_SEC;
       if (lamp.lit) {
         litCount += 1;
         continue;

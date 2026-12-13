@@ -14,6 +14,8 @@ export const SAVE_STORAGE_KEY = 'krunked_bonk_save_v1' as const;
 export const SAVE_VERSION = 1 as const;
 export const CUSTOM_PACK_DEV_PREFIX = '/__custom_pack__' as const;
 export const DEBUG_BRIDGE_GLOBAL_KEY = '__KRUNKED_DEBUG__' as const;
+export const QA_TELEMETRY_GLOBAL_KEY = '__KRUNKED_QA__' as const;
+export const DARKNESS_LAMP_CHARGE_DURATION_SEC = 2.5 as const;
 
 /** Fixed simulation cadence (50 Hz) */
 export const SIM_HZ = 50 as const;
@@ -426,7 +428,8 @@ export type InteractableVariant =
   | 'pumpkin'
   | 'tumbleweed'
   | 'portal'
-  | 'crypt_altar';
+  | 'crypt_altar'
+  | 'monke_cage';
 
 export type WorldStructureKind = 'BossPortal' | 'CryptAltar';
 
@@ -445,7 +448,7 @@ export type PickupKind =
   | 'stonks'
   | 'shield'
   | 'crypt_key'
-  | 'boss_key';
+  | 'cage_key';
 
 export type EPickupType = PickupKind;
 
@@ -928,6 +931,27 @@ export interface DebuffInstance {
   sourceWeaponId?: string;
 }
 
+export interface WeaponUpgradeBonus {
+  damage: number;
+  projectiles: number;
+  bounces: number;
+  pierce: number;
+  critChance: number;
+  critDamage: number;
+  areaSize: number;
+  projectileSpeed: number;
+  duration: number;
+  knockback: number;
+  cooldownReduction: number;
+}
+
+export interface WeaponUpgradeRoll {
+  stat: EStat;
+  mode: 'add' | 'flat';
+  delta: number;
+  label: string;
+}
+
 export interface PlayerWeaponSlot {
   slotIndex: number;
   weaponId: string;
@@ -937,6 +961,8 @@ export interface PlayerWeaponSlot {
   burstTimer: number;
   /** Non-null when Final Boss has stolen this weapon onto a Boss Pylon */
   stolenByPylonId: number | null;
+  /** Per-weapon stat bonuses accumulated from WEAPON_UPGRADE_POOLS level-up rolls */
+  upgradeBonuses?: Partial<WeaponUpgradeBonus>;
   totalDamage: number;
   kills: number;
 }
@@ -1011,7 +1037,7 @@ export interface PlayerState {
   debuffs: DebuffInstance[];
   buffs: PlayerBuffInstance[];
   hasCryptKey: boolean;
-  hasBossKey: boolean;
+  hasCageKey: boolean;
   dead: boolean;
 }
 
@@ -1112,6 +1138,16 @@ export interface DarknessLampState {
   radius: number;
   lit: boolean;
   chargeProgress: number;
+  chargeDurationSec?: number;
+}
+
+/** Graveyard Crypt Escape pressure plate state */
+export interface CryptPressurePlateState {
+  id: number;
+  index: number;
+  pos: Vec3;
+  radius: number;
+  activated: boolean;
 }
 
 /** FinalBossMap 11-Pylon & weapon-stealing state */
@@ -1152,6 +1188,7 @@ export interface DraftOfferChoice {
   rarity: Rarity;
   nextLevel?: number;
   goldCost?: number;
+  upgradeRolls?: WeaponUpgradeRoll[];
 }
 
 export interface DraftOffer {
@@ -1208,6 +1245,15 @@ export interface RunStatsSummary {
   unstuckRecoveries: number;
 }
 
+export interface RunPoolFilterConfig {
+  unlockAll?: boolean;
+  unlockedWeapons?: readonly string[];
+  unlockedTomes?: readonly string[];
+  unlockedItems?: readonly string[];
+  togglerOwned?: boolean;
+  disabledPoolIds?: readonly string[];
+}
+
 export interface SimConfig {
   seed: number;
   characterId: CharacterId;
@@ -1217,6 +1263,9 @@ export interface SimConfig {
   skinId?: string | null;
   hatId?: string | null;
   shopLevels?: Partial<Record<ShopUpgradeId, number>>;
+  poolFilter?: RunPoolFilterConfig;
+  unlockedCharacters?: readonly CharacterId[];
+  autoFireAimWeapons?: boolean;
 }
 
 export interface SimState {
@@ -1249,6 +1298,10 @@ export interface SimState {
   bossPortalOpen: boolean;
   bossPortalPos: Vec3 | null;
   cryptUnlocked: boolean;
+  cryptEscapeActive: boolean;
+  cryptPressurePlates: CryptPressurePlateState[];
+  monkeCageOpened: boolean;
+  autoFireAimWeapons?: boolean;
   bigBobId: number | null;
   darknessActive: boolean;
   darknessLamps: DarknessLampState[];
@@ -1356,6 +1409,7 @@ export interface RenderSettings {
   audioMuted: boolean;
   mouseSensitivity: number;
   invertMouseY: boolean;
+  autoFireAimWeapons: boolean;
   gamepad: GamepadCalibration;
 }
 
@@ -1383,6 +1437,7 @@ export const DEFAULT_RENDER_SETTINGS: Readonly<RenderSettings> = Object.freeze({
   audioMuted: false,
   mouseSensitivity: 1.0,
   invertMouseY: false,
+  autoFireAimWeapons: false,
   gamepad: Object.freeze({
     profile: 'xbox',
     deadzone: GAMEPAD_DEADZONE_DEFAULT,
@@ -1421,6 +1476,8 @@ export interface SaveData {
   unlockedMaps: MapId[];
   unlockedSkins: string[];
   unlockedHats: string[];
+  /** Catalog IDs (weapons/tomes/items) disabled via Meta Shop Toggler */
+  disabledPoolIds: string[];
   completedChallenges: string[];
   questProgress: Record<string, number>;
   claimedQuests: string[];
@@ -1472,6 +1529,7 @@ export function createDefaultSaveData(): SaveData {
     unlockedMaps: ['Forest'],
     unlockedSkins: [],
     unlockedHats: [],
+    disabledPoolIds: [],
     completedChallenges: [],
     questProgress: {},
     claimedQuests: [],
@@ -1561,6 +1619,53 @@ export interface DebugPerfMetrics {
   interpAlpha: number;
 }
 
+export interface QaTornadoTelemetry {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+}
+
+export interface QaTelemetrySnapshot {
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly maxHP: number;
+  readonly level: number;
+  readonly biome: MapId;
+  readonly mapId: MapId;
+  readonly stage: MapTier;
+  readonly mapTier: MapTier;
+  readonly playerPos: Readonly<Vec3>;
+  readonly speed: number;
+  readonly fps: number;
+  readonly state: GamePhase;
+  readonly mode: GamePhase;
+  readonly phase: GamePhase;
+  readonly activeEnemies: number;
+  readonly consoleErrorCount: number;
+  readonly drawCalls: number;
+  readonly triangles: number;
+  readonly hash: string;
+  readonly tick: number;
+  readonly simTimeSec: number;
+  readonly cameraMode: CameraMode;
+  readonly pointerLocked: boolean;
+  readonly debugDrawerOpen: boolean;
+  readonly fireHeld: boolean;
+  readonly lookYaw: number;
+  readonly lookPitch: number;
+  readonly desertTornadoes: readonly QaTornadoTelemetry[];
+}
+
+/**
+ * Read-only structured telemetry exposed at `window.__KRUNKED_QA__` for Playtest Swarm automation.
+ */
+export interface QaTelemetryHandle extends QaTelemetrySnapshot {
+  getTelemetry(): QaTelemetrySnapshot;
+  snapshot(): QaTelemetrySnapshot;
+}
+
 /**
  * Exposed at `window.__KRUNKED_DEBUG__` by `src/main.ts` for automated playtesting,
  * verification harnesses, and deterministic inspection.
@@ -1616,6 +1721,14 @@ export interface ITerrainSampler {
   readonly mapId: MapId;
   readonly seed: number;
   readonly arenaRadius: number;
+  readonly darknessLampSpots?: readonly Vec3[];
+  readonly cryptEscapeZone?: {
+    readonly entryPos: Vec3;
+    readonly centerPos: Vec3;
+    readonly exitPos: Vec3;
+    readonly radius: number;
+    readonly pressurePlates: readonly Vec3[];
+  };
   sample(x: number, z: number): TerrainSample;
   checkWallCollision(pos: Vec3, radius: number, height: number): WallHit;
   clampToArena(pos: Vec3, margin?: number): Vec3;

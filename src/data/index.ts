@@ -14,7 +14,15 @@ import {
   type StageTimelineEventDef,
 } from './maps';
 import { QUESTS, QUEST_BY_ID, getQuestById } from './quests';
-import { SHOP_UPGRADES, SHOP_UPGRADE_BY_ID, getShopUpgradeById, getShopUpgradeCost } from './shop';
+import {
+  SHOP_UPGRADES,
+  SHOP_UPGRADE_BY_ID,
+  TOGGLER_MIN_ACTIVE_ITEMS,
+  TOGGLER_MIN_ACTIVE_TOMES,
+  TOGGLER_MIN_ACTIVE_WEAPONS,
+  getShopUpgradeById,
+  getShopUpgradeCost,
+} from './shop';
 import { TOMES, TOME_BY_ID, getTomeById } from './tomes';
 import {
   WEAPONS,
@@ -72,6 +80,9 @@ export {
   getInteractableByKind,
   SHOP_UPGRADES,
   SHOP_UPGRADE_BY_ID,
+  TOGGLER_MIN_ACTIVE_ITEMS,
+  TOGGLER_MIN_ACTIVE_TOMES,
+  TOGGLER_MIN_ACTIVE_WEAPONS,
   getShopUpgradeById,
   getShopUpgradeCost,
   CHALLENGES,

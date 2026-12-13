@@ -552,6 +552,15 @@ export class ThreeRenderer implements IRenderer {
   public toggleFullMap(): boolean { return this.minimap.toggleFullMap(); }
   public setFullMapOpen(open: boolean): void { this.minimap.setFullMapOpen(open); }
   public isFullMapOpen(): boolean { return this.minimap.isFullMapOpen(); }
+  public getActiveDesertTornadoVisuals(): Array<{
+    id: number;
+    x: number;
+    y: number;
+    z: number;
+    radius: number;
+  }> {
+    return this.terrainBuilder.getActiveDesertTornadoVisuals();
+  }
   public setLiveLookAngles(yaw: number, pitch: number): void {
     if (Number.isFinite(yaw) && Number.isFinite(pitch)) {
       this.liveLookYaw = yaw;
@@ -825,9 +834,19 @@ export class ThreeRenderer implements IRenderer {
     const py = prevState.player.pos.y + (currState.player.pos.y - prevState.player.pos.y) * alpha;
     const pz = prevState.player.pos.z + (currState.player.pos.z - prevState.player.pos.z) * alpha;
 
-    // Lazily build rails & jump pads once per map, then animate weather/braziers/props (ZERO allocations!)
+    // Lazily build rails & jump pads once per map, then animate weather/braziers/props (ZERO geometry/material allocations!)
+    const tornadoSimTimeSec =
+      currState.phase === 'playing'
+        ? prevState.simTimeSec + (currState.simTimeSec - prevState.simTimeSec) * alpha
+        : currState.simTimeSec;
     this.terrainBuilder.ensureWorldFeatures(currState.rails, currState.jumpPads);
-    this.terrainBuilder.updateAnimatedProps(this.elapsedTimeSec, px, pz);
+    this.terrainBuilder.updateAnimatedProps(
+      this.elapsedTimeSec,
+      px,
+      pz,
+      tornadoSimTimeSec,
+      currState.seed,
+    );
 
     // Update 4-slot real-time dynamic point lights (ZERO allocations!)
     this.updateDynamicPointLights(currState, px, py, pz, dtSec);
@@ -843,7 +862,9 @@ export class ThreeRenderer implements IRenderer {
     this.darknessBlend += (targetDark - this.darknessBlend) * Math.min(1, dtSec * 3.5);
 
     const sandstormGust =
-      this.currentMapId === 'Desert' ? 0.0012 * (Math.sin(this.elapsedTimeSec * 0.35) * 0.5 + 0.5) : 0;
+      this.currentMapId === 'Desert'
+        ? 0.0014 * this.terrainBuilder.getDesertSandstormIntensity()
+        : 0;
     const targetDensity = isBlind
       ? 0.056
       : currState.darknessActive

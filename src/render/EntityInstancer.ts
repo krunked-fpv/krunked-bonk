@@ -15,15 +15,16 @@
  */
 
 import * as THREE from 'three';
-import type {
-  CameraMode,
-  CharacterId,
-  EnemyState,
-  ITerrainSampler,
-  InteractableKind,
-  InteractableVariant,
-  SimEvent,
-  SimState,
+import {
+  DARKNESS_LAMP_CHARGE_DURATION_SEC,
+  type CameraMode,
+  type CharacterId,
+  type EnemyState,
+  type ITerrainSampler,
+  type InteractableKind,
+  type InteractableVariant,
+  type SimEvent,
+  type SimState,
 } from '../contracts/index';
 import type { AssetRegistry } from '../assets/AssetRegistry';
 import type { ArticulatedBossRig, CharacterRig } from '../assets/ProceduralLowPolyPack';
@@ -1372,6 +1373,8 @@ export class EntityInstancer {
         case 'haste': poolKey = 'orb'; hex = 0xffe45e; sc = 1.25; break;
         case 'stonks': poolKey = 'coin'; hex = 0x52ff8a; sc = 1.3; break;
         case 'shield': poolKey = 'orb'; hex = 0x5cf7ff; sc = 1.25; break;
+        case 'crypt_key': poolKey = 'orb'; hex = 0xc084fc; sc = 1.4; break;
+        case 'cage_key': poolKey = 'orb'; hex = 0xffe047; sc = 1.4; break;
         default: poolKey = 'orb'; hex = 0xffd84d; sc = 1.3; break;
       }
 
@@ -1746,9 +1749,32 @@ export class EntityInstancer {
         const pulse = 1.0 + Math.sin(timeSec * 4.2 + it.id) * 0.03;
         ringSlot.outerRing.scale.set(r * pulse, 1, r * pulse);
 
-        const prog = Math.max(0.05, Math.min(1, it.chargeProgress));
+        const chargeDur = Math.max(0.01, it.chargeDurationSec || 5.0);
+        const prog = Math.max(0.05, Math.min(1, it.chargeProgress / chargeDur));
         ringSlot.fillDisc.scale.set(r * prog, 1, r * prog);
         ringSlot.fillMat.uniforms.uOpacity!.value = it.chargeProgress > 0.01 ? 0.36 : 0.12;
+      }
+    }
+
+    // Graveyard Crypt Escape pressure plates rendered cleanly via shared shrine ring pool
+    if (currState.mapId === 'Graveyard' && !currState.cryptUnlocked && currState.cryptPressurePlates.length > 0) {
+      for (let i = 0; i < currState.cryptPressurePlates.length && shrineRingIdx < SHRINE_RING_POOL_CAPACITY; i++) {
+        const plate = currState.cryptPressurePlates[i]!;
+        const ringSlot = this.shrineRings[shrineRingIdx++]!;
+        ringSlot.group.visible = true;
+        ringSlot.group.position.set(plate.pos.x, plate.pos.y + 0.06, plate.pos.z);
+
+        const ringHex = plate.activated ? 0x4df5ff : currState.player.hasCryptKey ? 0xd946ef : 0x6b5b95;
+        (ringSlot.outerMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringHex);
+        (ringSlot.outerMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringHex);
+        (ringSlot.fillMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringHex);
+        (ringSlot.fillMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringHex);
+
+        const r = Math.max(2.6, plate.radius);
+        const pulse = plate.activated ? 1.0 : 1.0 + Math.sin(timeSec * 5.0 + plate.index) * 0.05;
+        ringSlot.outerRing.scale.set(r * pulse, 1, r * pulse);
+        ringSlot.fillDisc.scale.set(r * (plate.activated ? 0.96 : 0.38), 1, r * (plate.activated ? 0.96 : 0.38));
+        ringSlot.fillMat.uniforms.uOpacity!.value = plate.activated ? 0.42 : currState.player.hasCryptKey ? 0.24 : 0.1;
       }
     }
 
@@ -1830,7 +1856,8 @@ export class EntityInstancer {
       (slot.outerMat.uniforms.uBaseColor!.value as THREE.Color).setHex(ringCol);
       (slot.outerMat.uniforms.uEmissive!.value as THREE.Color).setHex(ringCol);
 
-      const prog = isCleansed ? 1.0 : Math.max(0.06, Math.min(1, py.chargeProgress));
+      const pylonDur = Math.max(0.01, py.chargeDurationSec || 4.0);
+      const prog = isCleansed ? 1.0 : Math.max(0.06, Math.min(1, py.chargeProgress / pylonDur));
       slot.fillDisc.visible = isActive || isCleansed;
       slot.fillDisc.scale.set(r * prog, 1, r * prog);
       const fillCol = isCleansed ? 0x4dff9e : 0xffd23f;
@@ -1885,7 +1912,8 @@ export class EntityInstancer {
 
       const lit = lamp.lit;
       const r = Math.max(2.6, lamp.radius);
-      const prog = lit ? 1.0 : Math.max(0.05, Math.min(1, lamp.chargeProgress));
+      const lampDur = Math.max(0.01, lamp.chargeDurationSec || DARKNESS_LAMP_CHARGE_DURATION_SEC);
+      const prog = lit ? 1.0 : Math.max(0.05, Math.min(1, lamp.chargeProgress / lampDur));
 
       // Lantern flame & iron rim glow vividly when lit (especially during Big Bob's Darkness!)
       const flamePulse = 1.0 + Math.sin(timeSec * 9.0 + i) * 0.14;

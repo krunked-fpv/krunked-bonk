@@ -453,11 +453,32 @@ function runCampaign3GraveyardBigBob(): CampaignReport {
     ticks += 1;
     totalMs += r.ms;
   }
-  assert(st.player.hasCryptKey && st.cryptUnlocked, 'Crypt key pickup failed to unlock Crypt');
+  assert(st.player.hasCryptKey && !st.cryptUnlocked, 'Crypt key must require Crypt Escape pressure plates before unlocking Crypt');
 
-  // Awaken Big Bob via BossSpawner / CryptAltar
+  // Verify CryptAltar BossSpawner is sealed before Crypt Escape plates are completed
   const altar = st.interactables.find((i) => i.kind === 'BossSpawner' && !i.used);
   assert(Boolean(altar), 'Graveyard missing CryptAltar BossSpawner');
+  engine.teleportPlayer(altar!.pos);
+  {
+    const r = stepAndTrack(engine, { ...createEmptyInputFrame(), interactPressed: true });
+    ticks += 1;
+    totalMs += r.ms;
+  }
+  assert(st.stageBossId === null && !altar!.used, 'Graveyard CryptAltar summoned Big Bob while Crypt was still sealed');
+
+  // Step onto all 4 Crypt Escape pressure plates to unseal the Crypt
+  assert(st.cryptPressurePlates.length === 4, `Expected 4 Crypt pressure plates, found ${st.cryptPressurePlates.length}`);
+  for (let i = 0; i < st.cryptPressurePlates.length; i++) {
+    const plate = st.cryptPressurePlates[i]!;
+    engine.teleportPlayer(plate.pos);
+    const r = stepAndTrack(engine, createEmptyInputFrame());
+    ticks += 1;
+    totalMs += r.ms;
+    assert(plate.activated, `Crypt pressure plate #${i + 1} failed to activate`);
+  }
+  assert(st.cryptUnlocked, 'Activating all 4 Crypt Escape pressure plates failed to unlock Crypt');
+
+  // Now awaken Big Bob via unsealed BossSpawner / CryptAltar
   engine.teleportPlayer(altar!.pos);
   {
     const r = stepAndTrack(engine, { ...createEmptyInputFrame(), interactPressed: true });
@@ -468,17 +489,21 @@ function runCampaign3GraveyardBigBob(): CampaignReport {
   const bob = st.enemies.find((e) => e.enemyId === 'GhostKing')!;
   assert(Boolean(bob), 'Big Bob (GhostKing) failed to spawn');
 
-  // Chunk Big Bob below 80% HP to trigger Darkness Phase + 4 Darkness Lamps
+  // Chunk Big Bob below 80% HP to trigger Darkness Phase + authoritative Darkness Lamps
+  const expectedLampCount = engine.getTerrainSampler().darknessLampSpots?.length ?? 6;
   bob.hp = Math.round(bob.maxHp * 0.78);
   {
     const r = stepAndTrack(engine, createEmptyInputFrame());
     ticks += 1;
     totalMs += r.ms;
   }
-  assert(st.darknessActive && st.darknessLamps.length === 4, 'Big Bob Darkness Phase failed to trigger 4 lamps');
+  assert(
+    st.darknessActive && st.darknessLamps.length === expectedLampCount,
+    `Big Bob Darkness Phase failed to trigger ${expectedLampCount} lamps (got ${st.darknessLamps.length})`,
+  );
 
-  // Run to and charge all 4 Darkness Lamps via real 50 Hz stepping
-  for (let i = 0; i < 4; i++) {
+  // Run to and charge all Darkness Lamps via real 50 Hz stepping
+  for (let i = 0; i < st.darknessLamps.length; i++) {
     const lamp = st.darknessLamps[i];
     if (!lamp || !st.darknessActive) break;
     engine.teleportPlayer(lamp.pos);
@@ -488,7 +513,7 @@ function runCampaign3GraveyardBigBob(): CampaignReport {
       totalMs += r.ms;
     }
   }
-  assert(!st.darknessActive, 'Lighting all 4 lamps failed to shatter Darkness');
+  assert(!st.darknessActive, 'Lighting all Darkness Lamps failed to shatter Darkness');
   assert(bob.stunTimer > 0, 'Shattering Darkness did not stun Big Bob');
 
   // Slay vulnerable Big Bob -> Victory!
@@ -518,7 +543,7 @@ function runCampaign3GraveyardBigBob(): CampaignReport {
     hash: engine.computeStateHash(),
     avgMsPerTick: totalMs / Math.max(1, ticks),
     unstuckRecoveries: st.summary.unstuckRecoveries,
-    notes: 'Crypt unlocked, 4/4 Darkness Lamps shattered, Big Bob slain',
+    notes: `Crypt Escape 4/4 plates + ${expectedLampCount}/${expectedLampCount} Darkness Lamps shattered, Big Bob slain`,
   };
 }
 

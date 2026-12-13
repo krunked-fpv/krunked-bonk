@@ -20,6 +20,7 @@ const FLAGSHIP_WEAPONS = [
 
 export class DebugDrawer {
   private readonly bridge: DebugBridge;
+  private readonly onVisibilityChange?: (visible: boolean) => void;
   private root: HTMLDivElement | null = null;
   private statsPre: HTMLPreElement | null = null;
   private godBtn: HTMLButtonElement | null = null;
@@ -33,8 +34,9 @@ export class DebugDrawer {
   private nextPylonIndex = 0;
   private refreshIntervalId: number | null = null;
 
-  constructor(bridge: DebugBridge) {
+  constructor(bridge: DebugBridge, onVisibilityChange?: (visible: boolean) => void) {
     this.bridge = bridge;
+    this.onVisibilityChange = onVisibilityChange;
   }
 
   public mount(host: HTMLElement): void {
@@ -161,11 +163,13 @@ export class DebugDrawer {
       this.makeBtn('WARP FOREST T3', () => this.warp('Forest', 3)),
     );
 
+    root.addEventListener('mousedown', this.stopMouseEvent);
+    root.addEventListener('pointerdown', this.stopMouseEvent);
     root.append(header, statsPre, grid);
     host.appendChild(root);
     this.root = root;
 
-    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keydown', this.handleKeyDown, true);
   }
 
   public isVisible(): boolean {
@@ -173,11 +177,23 @@ export class DebugDrawer {
   }
 
   public setVisible(next: boolean): void {
+    const wasVisible = this.visible;
     this.visible = next;
     if (this.root) {
       this.root.style.display = next ? 'block' : 'none';
     }
     if (next) {
+      if (
+        typeof document !== 'undefined' &&
+        document.pointerLockElement &&
+        typeof document.exitPointerLock === 'function'
+      ) {
+        try {
+          document.exitPointerLock();
+        } catch {
+          // Ignore exitPointerLock rejection
+        }
+      }
       this.syncToggleLabels();
       this.refreshStats();
       if (this.refreshIntervalId === null) {
@@ -187,13 +203,25 @@ export class DebugDrawer {
       window.clearInterval(this.refreshIntervalId);
       this.refreshIntervalId = null;
     }
+
+    if (wasVisible !== next) {
+      this.onVisibilityChange?.(next);
+    }
   }
 
   public dispose(): void {
-    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keydown', this.handleKeyDown, true);
     if (this.refreshIntervalId !== null) {
       window.clearInterval(this.refreshIntervalId);
       this.refreshIntervalId = null;
+    }
+    if (this.root) {
+      this.root.removeEventListener('mousedown', this.stopMouseEvent);
+      this.root.removeEventListener('pointerdown', this.stopMouseEvent);
+    }
+    if (this.visible) {
+      this.visible = false;
+      this.onVisibilityChange?.(false);
     }
     this.root?.remove();
     this.root = null;
@@ -240,12 +268,12 @@ export class DebugDrawer {
           y: p.pos.y,
           z: p.pos.z + fwdZ * 4.5 + rightZ * 2.4,
         },
-        radius: 3.6,
+        radius: 3.8,
         used: false,
         active: true,
         chargeProgress: 0,
-        chargeDurationSec: 0,
-        costGold: 40,
+        chargeDurationSec: 3,
+        costGold: 20,
       },
     );
   }
@@ -298,10 +326,21 @@ export class DebugDrawer {
     return btn;
   }
 
+  private readonly stopMouseEvent = (ev: Event): void => {
+    ev.stopPropagation();
+  };
+
   private readonly handleKeyDown = (ev: KeyboardEvent): void => {
-    if (ev.key === 'F9') {
+    if (ev.key === 'F9' || ev.code === 'F9') {
       ev.preventDefault();
+      ev.stopImmediatePropagation();
       this.setVisible(!this.visible);
+      return;
+    }
+    if (this.visible && (ev.key === 'Escape' || ev.code === 'Escape')) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      this.setVisible(false);
     }
   };
 }

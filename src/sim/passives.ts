@@ -2,11 +2,13 @@ import type {
   EnemyState,
   EStat,
   GameCatalog,
+  ITerrainSampler,
   SimEvent,
   SimState,
 } from '../contracts/index';
 import { applyDamageToEnemy, applyDebuffToEnemy, isBossLikeEnemy } from './damage';
 import { triggerHolyBookRadiance } from './items';
+import { sampleTerrainHeight } from './terrain';
 
 const PERMANENT_BUFF_THRESHOLD_SEC = 900000;
 const PERMANENT_BUFF_SEC = 999999;
@@ -414,6 +416,7 @@ export function stepCharacterPassives(
   events: SimEvent[],
   recalcStats?: () => void,
   onEnemyKilled?: (enemy: EnemyState, isExecute: boolean, weaponId?: string) => void,
+  terrain?: ITerrainSampler,
 ): void {
   const player = state.player;
   if (player.dead) return;
@@ -776,13 +779,19 @@ export function stepCharacterPassives(
         player.passiveMeter = 0;
         const angle = rng() * Math.PI * 2;
         const dist = 6 + rng() * 6;
-        const cx = player.pos.x + Math.cos(angle) * dist;
-        const cz = player.pos.z + Math.sin(angle) * dist;
+        const rawPos = {
+          x: player.pos.x + Math.cos(angle) * dist,
+          y: player.pos.y,
+          z: player.pos.z + Math.sin(angle) * dist,
+        };
+        const clamped = terrain ? terrain.clampToArena(rawPos, 5) : rawPos;
+        const cy = terrain ? sampleTerrainHeight(terrain, clamped.x, clamped.z) : player.pos.y;
+        const chestPos = { x: clamped.x, y: cy, z: clamped.z };
         state.interactables.push({
           id: state.nextEntityId++,
           kind: 'Chest',
           variant: 'free',
-          pos: { x: cx, y: player.pos.y, z: cz },
+          pos: chestPos,
           radius: 3.4,
           used: false,
           active: true,
@@ -796,7 +805,7 @@ export function stepCharacterPassives(
           tick: state.tick,
           itemId: 'passive:Hoarder',
           trigger: 'OnTick',
-          pos: { x: cx, y: player.pos.y, z: cz },
+          pos: { ...chestPos },
         });
       } else {
         player.passiveMeter = next;

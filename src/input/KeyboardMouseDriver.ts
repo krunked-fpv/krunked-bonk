@@ -58,10 +58,13 @@ export class KeyboardMouseDriver {
   private sensitivity = 1.0;
   private invertY = false;
   private pointerLockAllowed = true;
+  private debugDrawerOpen = false;
   private currentPhase: GamePhase = 'boot';
 
   private lookDeltaX = 0;
   private lookDeltaY = 0;
+  private lastClientX: number | null = null;
+  private lastClientY: number | null = null;
 
   private lmbHeld = false;
   private rmbHeld = false;
@@ -101,6 +104,26 @@ export class KeyboardMouseDriver {
     if (!this.pointerLockAllowed && this.isPointerLocked()) {
       this.exitPointerLock();
     }
+  }
+
+  public setDebugDrawerOpen(open: boolean): void {
+    const next = Boolean(open);
+    this.debugDrawerOpen = next;
+    this.lmbHeld = false;
+    this.rmbHeld = false;
+    this.lookDeltaX = 0;
+    this.lookDeltaY = 0;
+    if (next) {
+      this.exitPointerLock();
+    }
+  }
+
+  public isDebugDrawerOpen(): boolean {
+    return this.debugDrawerOpen;
+  }
+
+  public isLmbHeld(): boolean {
+    return this.lmbHeld;
   }
 
   public requestPointerLock(): void {
@@ -216,21 +239,24 @@ export class KeyboardMouseDriver {
     }
 
     const scale = BASE_MOUSE_RAD_PER_PX * this.sensitivity;
-    const lookDeltaYaw = phase === 'playing' ? (-this.lookDeltaX * scale) || 0 : 0;
+    const lookDeltaYaw = phase === 'playing' && !this.debugDrawerOpen ? (-this.lookDeltaX * scale) || 0 : 0;
     const lookDeltaPitch =
-      phase === 'playing' ? ((this.invertY ? this.lookDeltaY : -this.lookDeltaY) * scale) || 0 : 0;
+      phase === 'playing' && !this.debugDrawerOpen
+        ? ((this.invertY ? this.lookDeltaY : -this.lookDeltaY) * scale) || 0
+        : 0;
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
 
-    const jump = phase === 'playing' && this.keysDown.has('Space');
+    const jump = phase === 'playing' && !this.debugDrawerOpen && this.keysDown.has('Space');
     const crouchSlide =
       phase === 'playing' &&
+      !this.debugDrawerOpen &&
       (this.keysDown.has('ShiftLeft') ||
         this.keysDown.has('ShiftRight') ||
         this.keysDown.has('ControlLeft') ||
         this.keysDown.has('ControlRight') ||
         this.keysDown.has('KeyC'));
-    const fireHeld = phase === 'playing' && this.lmbHeld;
+    const fireHeld = phase === 'playing' && !this.debugDrawerOpen && this.lmbHeld;
 
     const result: KeyboardMousePollResult = {
       moveX,
@@ -318,6 +344,13 @@ export class KeyboardMouseDriver {
 
   private readonly handleTargetMouseDown = (ev: MouseEvent): void => {
     if (isTouchEmulatedMouseEvent(ev) || this.isWithinTouchGuard()) return;
+    if (this.debugDrawerOpen) return;
+    if (
+      ev.target instanceof Element &&
+      ev.target.closest('[data-kb-debug-drawer], [data-kb-menus], [data-kb-touch-overlay="true"]')
+    ) {
+      return;
+    }
     if (this.currentPhase === 'playing' && ev.button === 0 && this.pointerLockAllowed && !this.isPointerLocked()) {
       this.requestPointerLock();
     }
@@ -326,7 +359,13 @@ export class KeyboardMouseDriver {
   private readonly handlePointerDown = (ev: PointerEvent): void => {
     if (ev.pointerType !== 'mouse') return;
     if (this.isWithinTouchGuard()) return;
-    if (ev.target instanceof Element && ev.target.closest('[data-kb-touch-overlay="true"]')) return;
+    if (this.debugDrawerOpen) return;
+    if (
+      ev.target instanceof Element &&
+      ev.target.closest('[data-kb-debug-drawer], [data-kb-menus], [data-kb-touch-overlay="true"]')
+    ) {
+      return;
+    }
 
     this.markActivity();
     if (ev.button === 0) {
@@ -356,13 +395,43 @@ export class KeyboardMouseDriver {
 
   private readonly handleMouseMove = (ev: MouseEvent): void => {
     if (isTouchEmulatedMouseEvent(ev) || this.isWithinTouchGuard()) return;
-    if (this.currentPhase !== 'playing') return;
 
-    const canLook = this.isPointerLocked() || this.rmbHeld;
-    if (!canLook) return;
+    const hasClient = typeof ev.clientX === 'number' && typeof ev.clientY === 'number';
+    const prevX = this.lastClientX;
+    const prevY = this.lastClientY;
+    if (hasClient) {
+      this.lastClientX = ev.clientX;
+      this.lastClientY = ev.clientY;
+    }
 
-    const dx = Math.max(-MAX_MOUSE_DELTA_PX, Math.min(MAX_MOUSE_DELTA_PX, ev.movementX || 0));
-    const dy = Math.max(-MAX_MOUSE_DELTA_PX, Math.min(MAX_MOUSE_DELTA_PX, ev.movementY || 0));
+    if (this.currentPhase !== 'playing' || this.debugDrawerOpen) return;
+
+    const lockedOrRmb = this.isPointerLocked() || this.rmbHeld;
+    if (!lockedOrRmb) {
+      if (
+        !this.pointerLockAllowed ||
+        (ev.target instanceof Element &&
+          ev.target.closest('[data-kb-debug-drawer], [data-kb-menus], [data-kb-minimap], [data-kb-touch-overlay="true"]'))
+      ) {
+        return;
+      }
+    }
+
+    const rawDx =
+      typeof ev.movementX === 'number' && ev.movementX !== 0
+        ? ev.movementX
+        : !lockedOrRmb && hasClient && prevX !== null
+          ? ev.clientX - prevX
+          : 0;
+    const rawDy =
+      typeof ev.movementY === 'number' && ev.movementY !== 0
+        ? ev.movementY
+        : !lockedOrRmb && hasClient && prevY !== null
+          ? ev.clientY - prevY
+          : 0;
+
+    const dx = Math.max(-MAX_MOUSE_DELTA_PX, Math.min(MAX_MOUSE_DELTA_PX, rawDx));
+    const dy = Math.max(-MAX_MOUSE_DELTA_PX, Math.min(MAX_MOUSE_DELTA_PX, rawDy));
     if (dx !== 0 || dy !== 0) {
       this.lookDeltaX += dx;
       this.lookDeltaY += dy;
@@ -394,9 +463,9 @@ export class KeyboardMouseDriver {
       if (!isRepeat) {
         if (code === 'Space') this.jumpPressed = true;
         else if (code === 'KeyE') this.interactPressed = true;
-        else if (code === 'KeyV' || code === 'Tab' || code === 'F5') this.cameraTogglePressed = true;
-        else if (code === 'KeyM') this.mapTogglePressed = true;
-        else if (code === 'Escape') this.pausePressed = true;
+        else if (code === 'KeyV' || code === 'F5') this.cameraTogglePressed = true;
+        else if (code === 'KeyM' || code === 'Tab') this.mapTogglePressed = true;
+        else if (code === 'Escape' || code === 'KeyP') this.pausePressed = true;
         else if (code === 'KeyQ' || code === 'KeyF') this.activeSkillPressed = true;
         else if (code === 'Digit1') this.draftChoiceIndex = 0;
         else if (code === 'Digit2') this.draftChoiceIndex = 1;
@@ -441,6 +510,8 @@ export class KeyboardMouseDriver {
       this.uiActions.push('confirm');
     } else if (code === 'Escape' || code === 'Backspace') {
       this.uiActions.push('cancel');
+    } else if (code === 'KeyP' && this.currentPhase === 'paused') {
+      this.uiActions.push('pause');
     } else if (code === 'BracketLeft' || code === 'KeyQ') {
       this.uiActions.push('tab_prev');
     } else if (code === 'BracketRight' || code === 'KeyE') {

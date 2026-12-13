@@ -23,6 +23,11 @@ import {
   type SimState,
 } from '../contracts';
 import {
+  TOGGLER_MIN_ACTIVE_ITEMS,
+  TOGGLER_MIN_ACTIVE_TOMES,
+  TOGGLER_MIN_ACTIVE_WEAPONS,
+} from '../data/shop';
+import {
   createSvgIcon,
   getBrandCrestSvg,
   getCharacterAvatarSvg,
@@ -90,6 +95,8 @@ export interface UiCallbacks {
   onBuyShopUpgrade: (upgradeId: ShopUpgradeId, costSilver: number) => void;
   onRefundShopUpgrade?: (upgradeId: ShopUpgradeId) => void;
   onRefundAllShopUpgrades?: () => void;
+  onTogglePoolEntry?: (entryId: string, category: 'weapon' | 'tome' | 'item') => boolean | void;
+  onResetPoolCategory?: (category: 'weapon' | 'tome' | 'item') => void;
   onClaimQuest?: (questId: string) => void;
   onSelectBoomboxTrack?: (trackId: string) => void;
   onUpdateSettings: (patch: Partial<RenderSettings>) => void;
@@ -456,6 +463,21 @@ export class MenusOverlay {
     return this.banishArmed;
   }
 
+  private togglerOpen = false;
+  private togglerTab: 'weapon' | 'tome' | 'item' = 'weapon';
+  private togglerNotice = '';
+
+  public isTogglerOpen(): boolean {
+    return this.togglerOpen;
+  }
+
+  public setTogglerOpen(open: boolean): void {
+    if (this.togglerOpen === open) return;
+    this.togglerOpen = open;
+    this.togglerNotice = '';
+    this.lastSignature = '';
+  }
+
   public setBanishArmed(armed: boolean): void {
     if (this.banishArmed === armed) return;
     this.banishArmed = armed;
@@ -477,11 +499,18 @@ export class MenusOverlay {
     this.root.classList.toggle('is-title', visible && view.phase === 'title');
     if (!visible) {
       this.banishArmed = false;
+      this.togglerOpen = false;
+      this.togglerNotice = '';
       if (this.lastSignature !== '') {
         this.root.replaceChildren();
         this.lastSignature = '';
       }
       return false;
+    }
+
+    if (view.phase !== 'shop' && this.togglerOpen) {
+      this.togglerOpen = false;
+      this.togglerNotice = '';
     }
 
     const sig = this.buildSignature(view);
@@ -542,9 +571,9 @@ export class MenusOverlay {
           .map((c) => `${c.index}-${c.refId}-${c.nextLevel ?? 0}-${c.goldCost ?? 0}`)
           .join(',')}:${state.rerollsLeft}:${state.skipsLeft}:${state.banishesLeft}:${Math.floor(state.player.gold)}:${this.banishArmed}`
       : 'none';
-    const shopSig = Object.entries(save.shopLevels)
+    const shopSig = `${Object.entries(save.shopLevels)
       .map(([k, v]) => `${k}=${v}`)
-      .join(',');
+      .join(',')}|${this.togglerOpen ? `${this.togglerTab}:${this.togglerNotice}:${save.disabledPoolIds.join(',')}` : ''}`;
     const settingsSig =
       phase === 'settings'
         ? JSON.stringify(settings) + `|${this.calibrationMessage}|${view.gamepadConnected}`
@@ -1847,6 +1876,11 @@ export class MenusOverlay {
   // 5. META SHOP MODAL (ALL 8 SILVER UPGRADES + LIVE PREVIEWS + REFUND)
   // --------------------------------------------------------------------------
   private renderMetaShop(view: MenusViewState): HTMLElement {
+    const togglerOwned = (view.save.shopLevels.Toggler ?? 0) >= 1 || view.settings.unlockAll;
+    if (this.togglerOpen && togglerOwned) {
+      return this.renderPoolTogglerModal(view);
+    }
+
     const modal = document.createElement('div');
     modal.className = 'kb-panel--gothic kb-modal kb-modal--wide';
 
@@ -1938,6 +1972,22 @@ export class MenusOverlay {
       refundBtn.disabled = rank <= 0;
 
       btnRow.append(buyBtn, refundBtn);
+      if (upg.id === 'Toggler' && togglerOwned) {
+        const openTogglerBtn = this.makeButton(
+          'OPEN POOL TOGGLER',
+          'shop-open-toggler',
+          'kb-btn--sm kb-btn--accent',
+          () => {
+            this.togglerOpen = true;
+            this.togglerNotice = '';
+            this.lastSignature = '';
+            if (this.render(view)) {
+              this.onRerenderCallback?.();
+            }
+          },
+        );
+        btnRow.appendChild(openTogglerBtn);
+      }
       card.append(cardHead, desc, preview, pips, btnRow);
       grid.appendChild(card);
     }
@@ -1975,6 +2025,193 @@ export class MenusOverlay {
     refundAllBtn.disabled = totalSpentSilver <= 0;
 
     footer.append(backBtn, refundAllBtn);
+    modal.append(header, body, footer);
+    return modal;
+  }
+
+  private renderPoolTogglerModal(view: MenusViewState): HTMLElement {
+    const modal = document.createElement('div');
+    modal.className = 'kb-panel--gothic kb-modal kb-modal--wide';
+    modal.setAttribute('data-kb-pool-toggler', 'true');
+
+    const disabledSet = new Set(view.save.disabledPoolIds);
+    const unlockAll = view.settings.unlockAll;
+    const tab = this.togglerTab;
+
+    type PoolRowItem = { id: string; name: string; sub: string; iconSvg: string };
+    let entries: PoolRowItem[] = [];
+    let minFloor = TOGGLER_MIN_ACTIVE_WEAPONS;
+
+    if (tab === 'weapon') {
+      minFloor = TOGGLER_MIN_ACTIVE_WEAPONS;
+      entries = view.catalog.weapons
+        .filter((w) => unlockAll || w.unlockedByDefault || view.save.unlockedWeapons.includes(w.id))
+        .map((w) => ({
+          id: w.id,
+          name: w.displayName,
+          sub: w.element.toUpperCase(),
+          iconSvg: getWeaponIconSvg(w.id, ELEMENT_COLORS[w.element] ?? '#f5a623', 18),
+        }));
+    } else if (tab === 'tome') {
+      minFloor = TOGGLER_MIN_ACTIVE_TOMES;
+      entries = view.catalog.tomes
+        .filter((t) => unlockAll || t.unlockedByDefault || view.save.unlockedTomes.includes(t.id))
+        .map((t) => ({
+          id: t.id,
+          name: t.displayName,
+          sub: t.stat,
+          iconSvg: getTomeIconSvg(t.id, t.colorHex ?? '#38bdf8', 18),
+        }));
+    } else {
+      minFloor = TOGGLER_MIN_ACTIVE_ITEMS;
+      entries = view.catalog.items
+        .filter(
+          (it) =>
+            !it.isQuestItem &&
+            (unlockAll || it.unlockedByDefault || view.save.unlockedItems.includes(it.id)),
+        )
+        .map((it) => ({
+          id: it.id,
+          name: it.displayName,
+          sub: it.rarity.toUpperCase(),
+          iconSvg: getItemIconSvg(it.id, it.rarity, 18),
+        }));
+    }
+
+    const activeCount = entries.filter((e) => !disabledSet.has(e.id)).length;
+    const effectiveFloor = Math.min(minFloor, entries.length);
+
+    const header = document.createElement('div');
+    header.className = 'kb-modal-header';
+    const title = document.createElement('h2');
+    title.className = 'kb-modal-title';
+    title.append(
+      createSvgIcon(getShopIconSvg('Toggler', 20), 'kb-title-icon'),
+      document.createTextNode('POOL TOGGLER'),
+    );
+    const countBadge = document.createElement('span');
+    countBadge.className = 'kb-badge kb-badge--cyan';
+    countBadge.textContent = `ACTIVE ${activeCount}/${entries.length} • MIN ${effectiveFloor}`;
+    header.append(title, countBadge);
+
+    const body = document.createElement('div');
+    body.className = 'kb-modal-body';
+
+    const tabBar = document.createElement('div');
+    tabBar.style.display = 'flex';
+    tabBar.style.gap = '8px';
+    tabBar.style.marginBottom = '10px';
+    const tabs: readonly { key: 'weapon' | 'tome' | 'item'; label: string }[] = [
+      { key: 'weapon', label: 'WEAPONS' },
+      { key: 'tome', label: 'TOMES' },
+      { key: 'item', label: 'ITEMS' },
+    ];
+    for (const t of tabs) {
+      const btn = this.makeButton(
+        t.label,
+        `toggler-tab-${t.key}`,
+        tab === t.key ? 'kb-btn--sm kb-btn--primary' : 'kb-btn--sm',
+        () => {
+          this.togglerTab = t.key;
+          this.togglerNotice = '';
+          this.lastSignature = '';
+          if (this.render(view)) {
+            this.onRerenderCallback?.();
+          }
+        },
+      );
+      if (tab === t.key) {
+        btn.setAttribute('data-kb-focus-default', 'true');
+      }
+      tabBar.appendChild(btn);
+    }
+    body.appendChild(tabBar);
+
+    if (this.togglerNotice) {
+      const notice = document.createElement('div');
+      notice.className = 'kb-hint-bar';
+      notice.style.color = '#fbbf24';
+      notice.style.marginBottom = '8px';
+      notice.textContent = this.togglerNotice;
+      body.appendChild(notice);
+    }
+
+    const listGrid = document.createElement('div');
+    listGrid.className = 'kb-shop-grid';
+    listGrid.style.maxHeight = '48vh';
+    listGrid.style.overflowY = 'auto';
+
+    for (const entry of entries) {
+      const isEnabled = !disabledSet.has(entry.id);
+      const rowBtn = this.makeButton(
+        `${entry.name} [${isEnabled ? 'ON' : 'OFF'}]`,
+        `toggler-entry-${entry.id}`,
+        isEnabled ? 'kb-btn--sm kb-btn--primary' : 'kb-btn--sm',
+        () => {
+          const ok = this.callbacks.onTogglePoolEntry?.(entry.id, tab);
+          if (ok === false) {
+            this.togglerNotice = `CANNOT DISABLE — MINIMUM ${effectiveFloor} ACTIVE ${tab.toUpperCase()}S REQUIRED!`;
+            this.lastSignature = '';
+            if (this.render(view)) {
+              this.onRerenderCallback?.();
+            }
+          } else {
+            this.togglerNotice = '';
+          }
+        },
+      );
+      rowBtn.setAttribute('data-kb-toggler-id', entry.id);
+      rowBtn.setAttribute('data-kb-toggler-enabled', String(isEnabled));
+      rowBtn.style.display = 'flex';
+      rowBtn.style.alignItems = 'center';
+      rowBtn.style.justifyContent = 'space-between';
+      rowBtn.style.gap = '6px';
+      rowBtn.replaceChildren();
+
+      const left = document.createElement('span');
+      left.style.display = 'inline-flex';
+      left.style.alignItems = 'center';
+      left.style.gap = '6px';
+      left.append(createSvgIcon(entry.iconSvg, 'kb-badge-icon'), document.createTextNode(entry.name));
+
+      const right = document.createElement('span');
+      right.textContent = isEnabled ? 'ON' : 'OFF';
+      right.style.opacity = isEnabled ? '1' : '0.6';
+
+      rowBtn.append(left, right);
+      listGrid.appendChild(rowBtn);
+    }
+    body.appendChild(listGrid);
+
+    const footer = document.createElement('div');
+    footer.className = 'kb-modal-footer';
+
+    const backBtn = this.makeButton(
+      'BACK TO SHOP',
+      'toggler-back',
+      '',
+      () => {
+        this.togglerOpen = false;
+        this.togglerNotice = '';
+        this.lastSignature = '';
+        if (this.render(view)) {
+          this.onRerenderCallback?.();
+        }
+      },
+      'back',
+    );
+
+    const resetBtn = this.makeButton(
+      'ENABLE ALL IN TAB',
+      'toggler-reset-tab',
+      'kb-btn--sm kb-btn--accent',
+      () => {
+        this.togglerNotice = '';
+        this.callbacks.onResetPoolCategory?.(tab);
+      },
+    );
+
+    footer.append(backBtn, resetBtn);
     modal.append(header, body, footer);
     return modal;
   }
@@ -2257,6 +2494,15 @@ export class MenusOverlay {
     ctrlSec.appendChild(
       this.makeToggleRow('INVERT MOUSE Y', 'opt-mouse-invert', s.invertMouseY, (invertMouseY) =>
         this.callbacks.onUpdateSettings({ invertMouseY }),
+      ),
+    );
+
+    ctrlSec.appendChild(
+      this.makeToggleRow(
+        'AUTO-FIRE AIM WEAPONS',
+        'opt-auto-fire-aim',
+        s.autoFireAimWeapons,
+        (autoFireAimWeapons) => this.callbacks.onUpdateSettings({ autoFireAimWeapons }),
       ),
     );
 

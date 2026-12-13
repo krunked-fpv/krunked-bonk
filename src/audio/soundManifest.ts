@@ -1721,7 +1721,7 @@ function mapPickupKindToCue(kind: PickupKind): SfxCueId {
     case 'stonks':
     case 'shield':
     case 'crypt_key':
-    case 'boss_key':
+    case 'cage_key':
       return 'powerup';
   }
 }

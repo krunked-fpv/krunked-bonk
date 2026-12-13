@@ -5,13 +5,19 @@
  * and exposes `window.__KRUNKED_DEBUG__` conforming strictly to `DebugBridge`.
  */
 
-import { DEBUG_BRIDGE_GLOBAL_KEY, type DebugBridge } from './contracts/index';
+import {
+  DEBUG_BRIDGE_GLOBAL_KEY,
+  QA_TELEMETRY_GLOBAL_KEY,
+  type DebugBridge,
+  type QaTelemetryHandle,
+} from './contracts/index';
 import { createGameApp } from './app/GameApp';
 import { DebugDrawer } from './ui/DebugDrawer';
 
 declare global {
   interface Window {
     [DEBUG_BRIDGE_GLOBAL_KEY]?: DebugBridge;
+    [QA_TELEMETRY_GLOBAL_KEY]?: QaTelemetryHandle;
   }
 }
 
@@ -32,9 +38,18 @@ function bootstrap(): void {
   app.mount(container);
 
   const debugBridge = app.getDebugBridge();
+  const qaTelemetry = app.getQaTelemetryHandle();
   window[DEBUG_BRIDGE_GLOBAL_KEY] = debugBridge;
+  Object.defineProperty(window, QA_TELEMETRY_GLOBAL_KEY, {
+    value: qaTelemetry,
+    writable: false,
+    configurable: true,
+    enumerable: true,
+  });
 
-  const debugDrawer = new DebugDrawer(debugBridge);
+  const debugDrawer = new DebugDrawer(debugBridge, (visible) => {
+    app.setDebugDrawerOpen(visible);
+  });
   debugDrawer.mount(container);
 
   const cleanup = (): void => {
@@ -42,6 +57,9 @@ function bootstrap(): void {
     app.unmount();
     if (window[DEBUG_BRIDGE_GLOBAL_KEY] === debugBridge) {
       delete window[DEBUG_BRIDGE_GLOBAL_KEY];
+    }
+    if (window[QA_TELEMETRY_GLOBAL_KEY] === qaTelemetry) {
+      delete window[QA_TELEMETRY_GLOBAL_KEY];
     }
   };
 

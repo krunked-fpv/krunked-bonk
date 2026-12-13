@@ -257,8 +257,19 @@ export function resolveDamage(
   const isBullseyeMarked = target.eliteTags.includes('Bullseye');
 
   if (!input.isDot) {
+    const weaponSlot =
+      !input.isProcDamage && input.weaponId
+        ? state.player.weapons.find((w) => w.weaponId === input.weaponId)
+        : undefined;
+    const weaponBonusCritChance = weaponSlot?.upgradeBonuses?.critChance ?? 0;
+    const weaponBonusCritDamage = weaponSlot?.upgradeBonuses?.critDamage ?? 0;
+    const effectiveCritDamage = Math.max(1.5, stats.CritDamage + weaponBonusCritDamage);
+
     const bullseyeBonus = isBullseyeMarked ? 1.0 : 0;
-    const totalCritChance = Math.max(0, stats.CritChance + (input.bonusCritChance ?? 0) + bullseyeBonus);
+    const totalCritChance = Math.max(
+      0,
+      stats.CritChance + (input.bonusCritChance ?? 0) + weaponBonusCritChance + bullseyeBonus,
+    );
     const guaranteedTiers = Math.floor(totalCritChance);
     const fracChance = totalCritChance - guaranteedTiers;
     critTier = guaranteedTiers + (fracChance > 0 && rng() < fracChance ? 1 : 0);
@@ -270,11 +281,11 @@ export function resolveDamage(
     }
 
     if (critTier === 1) {
-      dmg *= Math.max(1.5, stats.CritDamage);
+      dmg *= effectiveCritDamage;
     } else if (critTier >= 2) {
       const megaMult = Math.max(
         MEGACRIT_GIANT_FORK_MULTIPLIER,
-        Math.max(1.5, stats.CritDamage) * (Math.max(2.0, stats.MegacritMultiplier) / 2.0) * (critTier - 1),
+        effectiveCritDamage * (Math.max(2.0, stats.MegacritMultiplier) / 2.0) * (critTier - 1),
       );
       dmg *= megaMult;
     }

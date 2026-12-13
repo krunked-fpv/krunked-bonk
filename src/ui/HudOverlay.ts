@@ -1,6 +1,8 @@
 import {
+  DARKNESS_LAMP_CHARGE_DURATION_SEC,
   MAX_TOME_SLOTS,
   MAX_WEAPON_SLOTS,
+  type DarknessLampState,
   type DebugPerfMetrics,
   type EnemyState,
   type GameCatalog,
@@ -308,6 +310,25 @@ function humanizeInteractKind(kind: InteractableKind): string {
   return kind.replace(/([a-z])([A-Z])/g, '$1 $2');
 }
 
+/** Normalizes a Big Bob Darkness Lamp's raw charge seconds into [0, 1]. */
+export function normalizeDarknessLampProgress(lamp: Readonly<DarknessLampState>): number {
+  if (lamp.lit) return 1;
+  const duration = Math.max(0.01, lamp.chargeDurationSec ?? DARKNESS_LAMP_CHARGE_DURATION_SEC);
+  return Math.max(0, Math.min(1, lamp.chargeProgress / duration));
+}
+
+/** Resolves a stolen weapon's pylon entity ID into its 1-based display index (P#1..P#11). */
+export function resolveStolenPylonDisplayNumber(
+  state: Readonly<SimState>,
+  stolenByPylonId: number,
+): number {
+  const pylon = state.pylons.find((p) => p.id === stolenByPylonId);
+  if (pylon) {
+    return pylon.index + 1;
+  }
+  return Math.max(1, stolenByPylonId);
+}
+
 export class HudOverlay {
   private root: HTMLDivElement | null = null;
   private xpFill: HTMLDivElement | null = null;
@@ -373,6 +394,14 @@ export class HudOverlay {
   private lastDarknessSig = '';
   private lastBannerText = '';
   private activeInteractLabel: string | null = null;
+  private crosshairSuppressed = false;
+
+  public setCrosshairSuppressed(suppressed: boolean): void {
+    this.crosshairSuppressed = Boolean(suppressed);
+    if (this.crosshair) {
+      this.crosshair.style.display = this.crosshairSuppressed ? 'none' : '';
+    }
+  }
 
   public mount(host: HTMLElement): void {
     if (this.root || typeof document === 'undefined') return;
@@ -755,9 +784,9 @@ export class HudOverlay {
       }
     }
 
-    // 6. Weapon & Tome Slot Trays + Item Strip
-    const maxWeapons = ctx.maxWeaponSlots ?? Math.max(MAX_WEAPON_SLOTS, player.weapons.length);
-    const maxTomes = ctx.maxTomeSlots ?? Math.max(MAX_TOME_SLOTS, player.tomes.length);
+    // 6. Weapon & Tome Slot Trays + Item Strip (never clip extra/stolen slots beyond save maxSlots!)
+    const maxWeapons = Math.max(ctx.maxWeaponSlots ?? MAX_WEAPON_SLOTS, player.weapons.length);
+    const maxTomes = Math.max(ctx.maxTomeSlots ?? MAX_TOME_SLOTS, player.tomes.length);
     this.updateWeaponTray(state, catalog, maxWeapons);
     this.updateTomeTray(state, catalog, maxTomes);
     this.updateItemStrip(state, catalog);
@@ -801,8 +830,9 @@ export class HudOverlay {
       }
     }
 
-    // 10. Center Crosshair (expands for manual-aim Sniper/Shotgun + movement/firing)
+    // 10. Center Crosshair (expands for manual-aim Sniper/Shotgun + movement/firing; hidden while F9 drawer is open)
     if (this.crosshair) {
+      this.crosshair.style.display = this.crosshairSuppressed ? 'none' : '';
       const hasManualAimWeapon = player.weapons.some((slot) => {
         const def = catalog.weapons.find((w) => w.id === slot.weaponId);
         return def?.targeting === 'aim';
@@ -879,14 +909,19 @@ export class HudOverlay {
     maxSlots: number,
   ): void {
     if (!this.weaponTray) return;
-    const sig = `${maxSlots}|${state.player.weapons
-      .map((w) => `${w.weaponId}:${w.level}:${w.stolenByPylonId ?? ''}`)
+    const renderSlotCount = Math.max(maxSlots, state.player.weapons.length);
+    const sig = `${renderSlotCount}|${state.player.weapons
+      .map((w) => {
+        const pylonDisplay =
+          w.stolenByPylonId !== null ? resolveStolenPylonDisplayNumber(state, w.stolenByPylonId) : '';
+        return `${w.weaponId}:${w.level}:${pylonDisplay}`;
+      })
       .join(',')}`;
 
     if (sig !== this.lastWeaponSig) {
       this.lastWeaponSig = sig;
       this.weaponTray.replaceChildren();
-      for (let i = 0; i < maxSlots; i++) {
+      for (let i = 0; i < renderSlotCount; i++) {
         const slot = state.player.weapons[i];
         const box = document.createElement('div');
         box.className = 'kb-slot-box';
@@ -925,15 +960,16 @@ export class HudOverlay {
         box.append(accent, iconWrap, name, lvl, cdVeil);
 
         if (slot.stolenByPylonId !== null) {
+          const pylonDisplay = resolveStolenPylonDisplayNumber(state, slot.stolenByPylonId);
           box.classList.add('is-stolen');
-          box.setAttribute('data-stolen-pylon', String(slot.stolenByPylonId));
-          box.title = `${def?.displayName ?? slot.weaponId} — LOCKED ON PYLON #${slot.stolenByPylonId}! Cleanse Pylon to reclaim.`;
+          box.setAttribute('data-stolen-pylon', String(pylonDisplay));
+          box.title = `${def?.displayName ?? slot.weaponId} — LOCKED ON PYLON #${pylonDisplay}! Cleanse Pylon to reclaim.`;
 
           const tag = document.createElement('div');
           tag.className = 'kb-slot-stolen-tag';
           const lockIcon = this.createPixelLockIcon();
           const lockLabel = document.createElement('span');
-          lockLabel.textContent = `P#${slot.stolenByPylonId}`;
+          lockLabel.textContent = `P#${pylonDisplay}`;
           tag.append(lockIcon, lockLabel);
           box.appendChild(tag);
         } else {
@@ -962,12 +998,13 @@ export class HudOverlay {
     maxSlots: number,
   ): void {
     if (!this.tomeTray) return;
-    const sig = `${maxSlots}|${state.player.tomes.map((t) => `${t.tomeId}:${t.level}`).join(',')}`;
+    const renderSlotCount = Math.max(maxSlots, state.player.tomes.length);
+    const sig = `${renderSlotCount}|${state.player.tomes.map((t) => `${t.tomeId}:${t.level}`).join(',')}`;
     if (sig === this.lastTomeSig) return;
     this.lastTomeSig = sig;
     this.tomeTray.replaceChildren();
 
-    for (let i = 0; i < maxSlots; i++) {
+    for (let i = 0; i < renderSlotCount; i++) {
       const slot = state.player.tomes[i];
       const box = document.createElement('div');
       box.className = 'kb-slot-box';
@@ -1182,12 +1219,43 @@ export class HudOverlay {
       if (distSq <= reach * reach && distSq < bestDistSq) {
         bestDistSq = distSq;
         const def = catalog.interactables.find((d) => d.kind === obj.kind);
-        bestLabel = def?.displayName ?? humanizeInteractKind(obj.kind);
+        if (obj.kind === 'Chest' && obj.variant === 'monke_cage') {
+          bestLabel = state.player.hasCageKey ? 'UNLOCK MONKE CAGE' : 'MONKE CAGE (NEED CAGE KEY)';
+        } else if (obj.kind === 'BossSpawner' && state.mapId === 'Graveyard' && !state.cryptUnlocked) {
+          if (!state.player.hasCryptKey) {
+            bestLabel = 'CRYPT ALTAR SEALED (NEED CRYPT KEY)';
+          } else {
+            const done = state.cryptPressurePlates.filter((pl) => pl.activated).length;
+            const total = state.cryptPressurePlates.length;
+            bestLabel = `CRYPT ALTAR SEALED (PLATES ${done}/${total})`;
+          }
+        } else {
+          bestLabel = def?.displayName ?? humanizeInteractKind(obj.kind);
+        }
         bestCost = obj.costGold;
         bestChargeRatio =
           obj.chargeDurationSec > 0 && obj.chargeProgress > 0
             ? Math.min(1, obj.chargeProgress / obj.chargeDurationSec)
             : null;
+      }
+    }
+
+    // Check Graveyard Crypt Escape pressure plates when CryptKey is held
+    if (state.mapId === 'Graveyard' && state.player.hasCryptKey && !state.cryptUnlocked) {
+      for (let i = 0; i < state.cryptPressurePlates.length; i++) {
+        const plate = state.cryptPressurePlates[i]!;
+        if (plate.activated) continue;
+        const dx = plate.pos.x - px;
+        const dz = plate.pos.z - pz;
+        const distSq = dx * dx + dz * dz;
+        const reach = Math.max(4.5, plate.radius + 2.0);
+        if (distSq <= reach * reach && distSq < bestDistSq) {
+          bestDistSq = distSq;
+          const done = state.cryptPressurePlates.filter((pl) => pl.activated).length;
+          bestLabel = `CRYPT PRESSURE PLATE #${plate.index + 1} (${done}/${state.cryptPressurePlates.length})`;
+          bestCost = 0;
+          bestChargeRatio = null;
+        }
       }
     }
 
@@ -1229,7 +1297,8 @@ export class HudOverlay {
 
     // Check unlit Big Bob Darkness Lamps when darkness is active
     if (state.darknessActive && state.darknessLamps.length > 0) {
-      for (const lamp of state.darknessLamps) {
+      for (let i = 0; i < state.darknessLamps.length; i++) {
+        const lamp = state.darknessLamps[i]!;
         if (lamp.lit) continue;
         const dx = lamp.pos.x - px;
         const dz = lamp.pos.z - pz;
@@ -1237,9 +1306,9 @@ export class HudOverlay {
         const reach = Math.max(4.0, lamp.radius + 1.5);
         if (distSq <= reach * reach && distSq < bestDistSq) {
           bestDistSq = distSq;
-          bestLabel = `LIGHT DARKNESS LAMP #${lamp.id}`;
+          bestLabel = `LIGHT DARKNESS LAMP #${i + 1}`;
           bestCost = 0;
-          bestChargeRatio = Math.max(0, Math.min(1, lamp.chargeProgress));
+          bestChargeRatio = normalizeDarknessLampProgress(lamp);
         }
       }
     }
