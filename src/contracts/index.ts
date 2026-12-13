@@ -1627,6 +1627,181 @@ export interface QaTornadoTelemetry {
   readonly radius: number;
 }
 
+export interface QaPlayerWeaponTelemetry {
+  readonly slotIndex: number;
+  readonly weaponId: string;
+  readonly level: number;
+  readonly stolenByPylonId: number | null;
+}
+
+export interface QaPlayerTelemetry {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly vz: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly shield: number;
+  readonly maxShield: number;
+  readonly aim: number;
+  readonly pitch: number;
+  readonly level: number;
+  readonly xp: number;
+  readonly xpToNext: number;
+  readonly gold: number;
+  readonly kills: number;
+  readonly speed: number;
+  readonly grounded: boolean;
+  readonly isSliding: boolean;
+  readonly railId: number | null;
+  readonly movementState: PlayerMovementState;
+  readonly dead: boolean;
+  readonly hasCryptKey: boolean;
+  readonly hasCageKey: boolean;
+  readonly weapons: readonly QaPlayerWeaponTelemetry[];
+}
+
+export interface QaEnemyTelemetry {
+  readonly id: number;
+  readonly enemyId: string;
+  readonly role: EnemyRole;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly radius: number;
+  readonly isBoss: boolean;
+  readonly isElite: boolean;
+}
+
+export interface QaProjectileTelemetry {
+  readonly id: number;
+  readonly weaponId: string;
+  readonly ownerIsPlayer: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly vz: number;
+  readonly radius: number;
+}
+
+export interface QaHazardTelemetry {
+  readonly id: number;
+  readonly kind: string;
+  readonly ownerIsPlayer: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+}
+
+export interface QaPickupTelemetry {
+  readonly id: number;
+  readonly kind: PickupKind;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly value: number;
+  readonly magnetized: boolean;
+}
+
+export interface QaObjectiveTelemetry {
+  readonly id: number;
+  readonly kind: string;
+  readonly variant?: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly active: boolean;
+  readonly progress?: number;
+  readonly costGold?: number;
+}
+
+export interface QaInteractiveButtonTelemetry {
+  readonly text: string;
+  readonly tag: string;
+  readonly disabled: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+export interface QaAudioTelemetry {
+  readonly contextState: string;
+  readonly unlocked: boolean;
+  readonly liveSfxSources: number;
+  readonly liveMusicSources: number;
+  readonly liveCustomOneShots: number;
+  readonly activeLoops: readonly string[];
+  readonly activeTrackId: string | null;
+  readonly sequencerTrackId: string | null;
+  readonly droppedByCeiling: number;
+}
+
+export interface QaGameplayStateSnapshot {
+  readonly mode: GamePhase;
+  readonly screen: GamePhase;
+  readonly phase: GamePhase;
+  readonly godMode: boolean;
+  readonly mapId: MapId;
+  readonly mapTier: MapTier;
+  readonly characterId: CharacterId;
+  readonly seed: number;
+  readonly tick: number;
+  readonly simTimeSec: number;
+  readonly stageDurationSec: number;
+  readonly arenaRadius: number;
+  readonly fps: number;
+  readonly drawCalls: number;
+  readonly triangles: number;
+  readonly consoleErrorCount: number;
+  readonly pointerLocked: boolean;
+  readonly debugDrawerOpen: boolean;
+  readonly touchOverlayVisible: boolean;
+  readonly activeInputDevice: InputDeviceKind;
+  readonly fpsCap: FpsCap;
+  readonly cameraMode: CameraMode;
+  readonly player: QaPlayerTelemetry;
+  readonly enemies: readonly QaEnemyTelemetry[];
+  readonly projectiles: readonly QaProjectileTelemetry[];
+  readonly hazards: readonly QaHazardTelemetry[];
+  readonly pickups: readonly QaPickupTelemetry[];
+  readonly objectives: readonly QaObjectiveTelemetry[];
+  readonly interactiveButtons: readonly QaInteractiveButtonTelemetry[];
+  readonly pendingOffer: Readonly<{
+    source: DraftOffer['source'];
+    title: string;
+    choices: readonly Readonly<{
+      index: number;
+      category: DraftOfferChoice['category'];
+      refId: string;
+      displayName: string;
+      rarity: Rarity;
+      goldCost?: number;
+    }>[];
+  }> | null;
+  readonly summary: Readonly<{
+    totalDamageDealt: number;
+    enemiesKilled: number;
+    elitesKilled: number;
+    bossesKilled: number;
+    chestsOpened: number;
+    shrinesCompleted: number;
+    pylonsCleansed: number;
+    topSpeedReached: number;
+    unstuckRecoveries: number;
+  }>;
+  readonly audio: QaAudioTelemetry;
+  readonly desertTornadoes: readonly QaTornadoTelemetry[];
+}
+
 export interface QaTelemetrySnapshot {
   readonly hp: number;
   readonly maxHp: number;
@@ -1664,6 +1839,7 @@ export interface QaTelemetrySnapshot {
 export interface QaTelemetryHandle extends QaTelemetrySnapshot {
   getTelemetry(): QaTelemetrySnapshot;
   snapshot(): QaTelemetrySnapshot;
+  getState(): QaGameplayStateSnapshot;
 }
 
 /**

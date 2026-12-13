@@ -27,6 +27,10 @@ import {
   type InputFrame,
   type MapId,
   type MapTier,
+  type QaGameplayStateSnapshot,
+  type QaHazardTelemetry,
+  type QaInteractiveButtonTelemetry,
+  type QaObjectiveTelemetry,
   type QaTelemetryHandle,
   type QaTelemetrySnapshot,
   type RenderSettings,
@@ -475,8 +479,322 @@ export class GameApp {
     });
   }
 
+  public getQaStateSnapshot(): QaGameplayStateSnapshot {
+    const st = this.sim.getState();
+    const p = st.player;
+    const perf = this.getPerfMetrics();
+    const settings = this.saveManager.getData().settings;
+    const look = this.input.getLookAngles();
+    const speed = Math.round(Math.hypot(p.vel.x, p.vel.z) * 1000) / 1000;
+    const r3 = (v: number): number => Math.round(v * 1000) / 1000;
+
+    const desertTornadoes = this.renderer.getActiveDesertTornadoVisuals().map((t) =>
+      Object.freeze({
+        id: t.id,
+        x: r3(t.x),
+        y: r3(t.y),
+        z: r3(t.z),
+        radius: r3(t.radius),
+      }),
+    );
+
+    const enemies = st.enemies
+      .filter((e) => e.hp > 0)
+      .map((e) =>
+        Object.freeze({
+          id: e.id,
+          enemyId: e.enemyId,
+          role: e.role,
+          x: r3(e.pos.x),
+          y: r3(e.pos.y),
+          z: r3(e.pos.z),
+          hp: Math.round(e.hp * 100) / 100,
+          maxHp: Math.round(e.maxHp * 100) / 100,
+          radius: r3(e.radius),
+          isBoss: e.isBoss,
+          isElite: e.isElite,
+        }),
+      );
+
+    const projectiles = st.projectiles.map((pr) =>
+      Object.freeze({
+        id: pr.id,
+        weaponId: pr.weaponId,
+        ownerIsPlayer: pr.ownerIsPlayer,
+        x: r3(pr.pos.x),
+        y: r3(pr.pos.y),
+        z: r3(pr.pos.z),
+        vx: r3(pr.vel.x),
+        vy: r3(pr.vel.y),
+        vz: r3(pr.vel.z),
+        radius: r3(pr.radius),
+      }),
+    );
+
+    const hazards: QaHazardTelemetry[] = [];
+    for (let i = 0; i < st.areaEffects.length; i++) {
+      const ae = st.areaEffects[i]!;
+      hazards.push(
+        Object.freeze({
+          id: ae.id,
+          kind: ae.kind,
+          ownerIsPlayer: ae.ownerIsPlayer,
+          x: r3(ae.pos.x),
+          y: r3(ae.pos.y),
+          z: r3(ae.pos.z),
+          radius: r3(ae.radius),
+        }),
+      );
+    }
+    for (let i = 0; i < desertTornadoes.length; i++) {
+      const t = desertTornadoes[i]!;
+      hazards.push(
+        Object.freeze({
+          id: 900000 + t.id,
+          kind: 'desert_tornado',
+          ownerIsPlayer: false,
+          x: t.x,
+          y: t.y,
+          z: t.z,
+          radius: t.radius,
+        }),
+      );
+    }
+
+    const pickups = st.pickups.map((pk) =>
+      Object.freeze({
+        id: pk.id,
+        kind: pk.kind,
+        x: r3(pk.pos.x),
+        y: r3(pk.pos.y),
+        z: r3(pk.pos.z),
+        value: pk.value,
+        magnetized: pk.magnetized,
+      }),
+    );
+
+    const objectives: QaObjectiveTelemetry[] = [];
+    for (let i = 0; i < st.interactables.length; i++) {
+      const it = st.interactables[i]!;
+      if (it.used) continue;
+      objectives.push(
+        Object.freeze({
+          id: it.id,
+          kind: it.kind,
+          variant: it.variant,
+          x: r3(it.pos.x),
+          y: r3(it.pos.y),
+          z: r3(it.pos.z),
+          radius: r3(it.radius),
+          active: it.active,
+          progress: it.chargeDurationSec > 0 ? r3(it.chargeProgress / it.chargeDurationSec) : 0,
+          costGold: it.costGold,
+        }),
+      );
+    }
+    for (let i = 0; i < st.pylons.length; i++) {
+      const py = st.pylons[i]!;
+      if (py.cleansed) continue;
+      objectives.push(
+        Object.freeze({
+          id: py.id,
+          kind: 'BossPylon',
+          x: r3(py.pos.x),
+          y: r3(py.pos.y),
+          z: r3(py.pos.z),
+          radius: r3(py.radius),
+          active: py.active,
+          progress: py.chargeDurationSec > 0 ? r3(py.chargeProgress / py.chargeDurationSec) : 0,
+        }),
+      );
+    }
+    for (let i = 0; i < st.darknessLamps.length; i++) {
+      const lamp = st.darknessLamps[i]!;
+      if (lamp.lit) continue;
+      const dur = lamp.chargeDurationSec && lamp.chargeDurationSec > 0 ? lamp.chargeDurationSec : DARKNESS_LAMP_CHARGE_DURATION_SEC;
+      objectives.push(
+        Object.freeze({
+          id: lamp.id,
+          kind: 'DarknessLamp',
+          x: r3(lamp.pos.x),
+          y: r3(lamp.pos.y),
+          z: r3(lamp.pos.z),
+          radius: r3(lamp.radius),
+          active: st.darknessActive,
+          progress: r3(lamp.chargeProgress / dur),
+        }),
+      );
+    }
+    for (let i = 0; i < st.cryptPressurePlates.length; i++) {
+      const plate = st.cryptPressurePlates[i]!;
+      if (plate.activated) continue;
+      objectives.push(
+        Object.freeze({
+          id: plate.id,
+          kind: 'CryptPressurePlate',
+          x: r3(plate.pos.x),
+          y: r3(plate.pos.y),
+          z: r3(plate.pos.z),
+          radius: r3(plate.radius),
+          active: st.player.hasCryptKey && !st.cryptUnlocked,
+        }),
+      );
+    }
+    if (st.bossPortalOpen && st.bossPortalPos) {
+      objectives.push(
+        Object.freeze({
+          id: 990001,
+          kind: 'BossPortal',
+          x: r3(st.bossPortalPos.x),
+          y: r3(st.bossPortalPos.y),
+          z: r3(st.bossPortalPos.z),
+          radius: 3.0,
+          active: true,
+        }),
+      );
+    }
+
+    const interactiveButtons: QaInteractiveButtonTelemetry[] = [];
+    if (this.container && typeof window !== 'undefined') {
+      const btns = this.container.querySelectorAll('button');
+      for (let i = 0; i < btns.length; i++) {
+        const btn = btns[i]!;
+        if (btn.closest('[data-kb-debug-drawer]')) continue;
+        const style = window.getComputedStyle(btn);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
+        const rect = btn.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        interactiveButtons.push(
+          Object.freeze({
+            text: (btn.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 64),
+            tag: btn.getAttribute('data-action') ?? btn.className.split(/\s+/)[0] ?? 'button',
+            disabled: btn.disabled,
+            x: Math.round(rect.left + rect.width * 0.5),
+            y: Math.round(rect.top + rect.height * 0.5),
+            w: Math.round(rect.width),
+            h: Math.round(rect.height),
+          }),
+        );
+      }
+    }
+
+    const pendingOffer = st.pendingOffer
+      ? Object.freeze({
+          source: st.pendingOffer.source,
+          title: st.pendingOffer.title,
+          choices: Object.freeze(
+            st.pendingOffer.choices.map((c) =>
+              Object.freeze({
+                index: c.index,
+                category: c.category,
+                refId: c.refId,
+                displayName: c.displayName,
+                rarity: c.rarity,
+                goldCost: c.goldCost,
+              }),
+            ),
+          ),
+        })
+      : null;
+
+    const audioDiag = this.audio.getDiagnostics();
+
+    return Object.freeze({
+      mode: st.phase,
+      screen: st.phase,
+      phase: st.phase,
+      godMode: Boolean(st.invincible),
+      mapId: st.mapId,
+      mapTier: st.mapTier,
+      characterId: st.characterId,
+      seed: st.seed,
+      tick: st.tick,
+      simTimeSec: r3(st.simTimeSec),
+      stageDurationSec: st.stageDurationSec,
+      arenaRadius: this.sim.getTerrainSampler().arenaRadius,
+      fps: perf.fps,
+      drawCalls: perf.drawCalls,
+      triangles: perf.triangles,
+      consoleErrorCount: this.consoleErrorCount,
+      pointerLocked: this.input.isPointerLocked(),
+      debugDrawerOpen: this.debugDrawerOpen,
+      touchOverlayVisible: this.input.isTouchOverlayVisible(),
+      activeInputDevice: this.input.getActiveDevice(),
+      fpsCap: settings.fpsCap,
+      cameraMode: settings.cameraMode,
+      player: Object.freeze({
+        x: r3(p.pos.x),
+        y: r3(p.pos.y),
+        z: r3(p.pos.z),
+        vx: r3(p.vel.x),
+        vy: r3(p.vel.y),
+        vz: r3(p.vel.z),
+        hp: Math.round(p.hp * 100) / 100,
+        maxHp: Math.round(p.maxHp * 100) / 100,
+        shield: Math.round(p.shield * 100) / 100,
+        maxShield: Math.round(p.maxShield * 100) / 100,
+        aim: Math.round(look.yaw * 10000) / 10000,
+        pitch: Math.round(look.pitch * 10000) / 10000,
+        level: p.level,
+        xp: Math.round(p.xp * 100) / 100,
+        xpToNext: Math.round(p.xpToNext * 100) / 100,
+        gold: p.gold,
+        kills: p.kills,
+        speed,
+        grounded: p.grounded,
+        isSliding: p.isSliding,
+        railId: p.railId,
+        movementState: p.movementState,
+        dead: p.dead,
+        hasCryptKey: p.hasCryptKey,
+        hasCageKey: p.hasCageKey,
+        weapons: Object.freeze(
+          p.weapons.map((w) =>
+            Object.freeze({
+              slotIndex: w.slotIndex,
+              weaponId: w.weaponId,
+              level: w.level,
+              stolenByPylonId: w.stolenByPylonId,
+            }),
+          ),
+        ),
+      }),
+      enemies: Object.freeze(enemies),
+      projectiles: Object.freeze(projectiles),
+      hazards: Object.freeze(hazards),
+      pickups: Object.freeze(pickups),
+      objectives: Object.freeze(objectives),
+      interactiveButtons: Object.freeze(interactiveButtons),
+      pendingOffer,
+      summary: Object.freeze({
+        totalDamageDealt: Math.round(st.summary.totalDamageDealt * 100) / 100,
+        enemiesKilled: st.summary.enemiesKilled,
+        elitesKilled: st.summary.elitesKilled,
+        bossesKilled: st.summary.bossesKilled,
+        chestsOpened: st.summary.chestsOpened,
+        shrinesCompleted: st.summary.shrinesCompleted,
+        pylonsCleansed: st.summary.pylonsCleansed,
+        topSpeedReached: r3(st.summary.topSpeedReached),
+        unstuckRecoveries: st.summary.unstuckRecoveries,
+      }),
+      audio: Object.freeze({
+        contextState: audioDiag.contextState,
+        unlocked: audioDiag.unlocked,
+        liveSfxSources: audioDiag.liveSfxSources,
+        liveMusicSources: audioDiag.liveMusicSources,
+        liveCustomOneShots: audioDiag.liveCustomOneShots,
+        activeLoops: Object.freeze([...audioDiag.activeLoops]),
+        activeTrackId: audioDiag.activeTrackId,
+        sequencerTrackId: audioDiag.sequencerTrackId,
+        droppedByCeiling: audioDiag.droppedByCeiling,
+      }),
+      desertTornadoes: Object.freeze(desertTornadoes),
+    });
+  }
+
   public getQaTelemetryHandle(): QaTelemetryHandle {
     const getSnap = (): QaTelemetrySnapshot => this.getQaTelemetrySnapshot();
+    const getStateSnap = (): QaGameplayStateSnapshot => this.getQaStateSnapshot();
     const handle = {
       get hp() { return getSnap().hp; },
       get maxHp() { return getSnap().maxHp; },
@@ -508,6 +826,7 @@ export class GameApp {
       get desertTornadoes() { return getSnap().desertTornadoes; },
       getTelemetry: () => getSnap(),
       snapshot: () => getSnap(),
+      getState: () => getStateSnap(),
     };
     return Object.freeze(handle);
   }
